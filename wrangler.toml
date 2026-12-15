@@ -34,3 +34,7 @@ enabled = true
 #   MP_ACCESS_TOKEN   -> Mercado Pago
 #   MP_WEBHOOK_SECRET -> Mercado Pago (webhooks)
 #   RESEND_API_KEY    -> envio de e-mails (Resend)
+
+# respostas dos e-mails automaticos vao para o atendimento (Cloudflare Email Routing -> Gmail do Pedro)
+[vars]
+EMAIL_RESPOSTA = "P2 TRADER <atendimento@p2trader.com.br>"

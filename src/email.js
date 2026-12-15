@@ -12,7 +12,7 @@ function moldura(titulo, corpoHtml) {
 <tr><td style="padding:24px 28px"><div style="color:#f5b800;font-weight:700;font-size:18px;letter-spacing:.5px">P2 TRADER</div>
 <h1 style="font-size:20px;margin:18px 0 12px;color:#edeef2">${esc(titulo)}</h1>
 <div style="font-size:15px;line-height:1.55;color:#c9cbd3">${corpoHtml}</div>
-<p style="font-size:12px;color:#8a8d98;margin-top:28px">P2 TRADER - ${SITE.replace('https://', '')}<br>Este e-mail foi enviado automaticamente. Para falar com a gente, use a sua área do cliente.</p>
+<p style="font-size:12px;color:#8a8d98;margin-top:28px">P2 TRADER - ${SITE.replace('https://', '')}<br>Dúvidas? É só responder este e-mail ou escrever para atendimento@p2trader.com.br.</p>
 </td></tr></table></td></tr></table></body></html>`;
 }
 export const botao = (url, txt) => `<p style="margin:22px 0"><a href="${esc(url)}" style="background:#f5b800;color:#111;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;display:inline-block">${esc(txt)}</a></p>`;
