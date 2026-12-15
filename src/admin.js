@@ -4,6 +4,7 @@ import { chaveExiste, gerarChave, importarChave, chavePublica, sementeBackup, he
 import { PRODUTOS, CODIGOS } from './passe.js';
 import { lerPrecos, salvarPrecos, TABELA_ATLAS } from './precos.js';
 import { vagasFundador } from './mp.js';
+import { lerAnalytics, salvarAnalytics } from './analytics.js';
 import { lancamento, salvarLancamento, cookiePrevia, CAMPOS_LEGAIS, lerLegal } from './site.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -209,6 +210,16 @@ async function pgArquivos(db, msg) {
 <div class="card"><h2>Publicados</h2><table><tr><th>Caminho no zip</th><th>Produto</th><th>Versao</th><th>Tamanho</th><th>Atualizado</th><th></th></tr>${l || '<tr><td colspan=6 class="dim">nenhum arquivo</td></tr>'}</table></div>`, msg);
 }
 
+async function cardGA(db) {
+  const a = await lerAnalytics(db);
+  const bt = (m, txt, cls = 'sec') => `<form method="post" action="/admin/acao" style="display:inline"><input type="hidden" name="acao" value="ga_modo"><input type="hidden" name="modo" value="${m}"><button class="${cls}" ${a.modo === m ? 'disabled' : ''}>${txt}</button></form>`;
+  const st = { desligado: '<b class="bad">DESLIGADO</b> - nenhum script do Google no site', teste: '<b class="ok">TESTE</b> - so nos navegadores com a previa ativada, eventos em DebugView', ligado: '<b class="ok">LIGADO</b> - todos os visitantes (com banner de consentimento) desde ' + esc(a.desde) }[a.modo];
+  return `<div class="card"><h2>Google Analytics 4</h2><p>${st}</p>
+<form method="post" action="/admin/acao" class="row"><input type="hidden" name="acao" value="ga_id"><label>ID de medicao<input name="id" value="${esc(a.id)}" size="16"></label><button class="sec">Salvar ID</button></form>
+<p>${bt('desligado', 'Desligar')} ${bt('teste', 'Modo teste (so previa)')} ${bt('ligado', 'Ligar para todos', '')}</p>
+<p class="dim">Ligar para todos so depois de aprovar a politica de privacidade 1.1 (ela passa a aparecer no site automaticamente). Eventos de compra e teste dependem do segredo GA_API_SECRET na Cloudflare.</p></div>`;
+}
+
 async function pgLancamento(db, msg) {
   const l = await lancamento(db);
   const lg = await lerLegal(db);
@@ -227,6 +238,7 @@ async function pgLancamento(db, msg) {
 <form method="post" action="/admin/acao"><input type="hidden" name="acao" value="legal">${CAMPOS_LEGAIS.map(([k, n]) => `<div class="row" style="margin:6px 0"><label style="flex:1">${n}<input name="${k}" value="${esc(lg[k] || '')}" style="width:100%"></label></div>`).join('')}
 <button>Salvar dados legais</button> <a href="https://p2trader.com.br/termos" target="_blank" style="margin-left:12px">ver termos</a></form>
 ${faltam.length ? `<p class="bad">Faltam: ${faltam.join(', ')}. Preencha antes de abrir o site.</p>` : ''}</div>
+${await cardGA(db)}
 <div class="card"><h2>Previa (so neste navegador)</h2><p>Libera o site completo e a compra so para voce, por 14 dias, mesmo com tudo fechado. Use para testar antes do lancamento.</p>
 <form method="post" action="/admin/acao"><input type="hidden" name="acao" value="previa"><button>Ativar previa neste navegador</button></form></div>`, msg);
 }
@@ -372,6 +384,22 @@ async function acao(db, f, host = '') {
       await db.prepare('DELETE FROM arquivos WHERE caminho=?').bind(String(f.get('caminho') || '')).run();
       await evento(db, 'arquivo_removido', null, String(f.get('caminho') || ''));
       return ir('/admin/arquivos', 'Arquivo removido.');
+    case 'ga_modo': {
+      const a = await lerAnalytics(db), m = String(f.get('modo'));
+      if (!['desligado', 'teste', 'ligado'].includes(m)) return ir('/admin/lancamento');
+      a.modo = m;
+      if (m === 'ligado') a.desde = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+      await salvarAnalytics(db, a);
+      await evento(db, 'ga_modo', null, m);
+      return ir('/admin/lancamento', 'Google Analytics: ' + m + '.');
+    }
+    case 'ga_id': {
+      const a = await lerAnalytics(db), id = String(f.get('id') || '').trim().toUpperCase();
+      if (!/^G-[A-Z0-9]{4,20}$/.test(id)) return ir('/admin/lancamento', 'ERRO: ID invalido (formato G-XXXXXXX).');
+      a.id = id;
+      await salvarAnalytics(db, a);
+      return ir('/admin/lancamento', 'ID do GA4 salvo.');
+    }
     case 'lanc': {
       const l = await lancamento(db);
       const c = ['vendas', 'recorrente'].includes(f.get('campo')) ? f.get('campo') : 'site';

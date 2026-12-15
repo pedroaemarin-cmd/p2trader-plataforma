@@ -99,6 +99,7 @@ const COLUNAS = [
   ['pedidos', 'plano', "TEXT NOT NULL DEFAULT ''"],
   ['pedidos', 'fundador', 'INTEGER NOT NULL DEFAULT 0'],
   ['pedidos', 'avisos', "TEXT NOT NULL DEFAULT ''"],
+  ['pedidos', 'ga', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 let pronto = false;

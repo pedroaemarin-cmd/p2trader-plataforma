@@ -5,6 +5,7 @@ import { enviar, MSG, nomesProdutos } from './email.js';
 import { mp, ligarConta, reembolsar } from './mp.js';
 import { zip } from './zip.js';
 import { AJUDA_CONTA } from './site.js';
+import { gaEvento, itensDoPedido, lerGA } from './analytics.js';
 import { CODIGOS } from './passe.js';
 
 const MAX_CONTAS = 2, MAX_TROCAS_30D = 3, DIA = 86400;
@@ -125,6 +126,7 @@ async function acao(env, c, f) {
     await mp(env, 'PUT', '/preapproval/' + encodeURIComponent(p.mp_id), { status: 'cancelled' });
     await db.prepare("UPDATE pedidos SET status='assinatura_cancelada', atualizado=? WHERE id=?").bind(t, p.id).run();
     await evento(db, 'assinatura_cancelada', c.id, `pedido #${p.id} pelo cliente`);
+    await gaEvento(env, lerGA(p), 'subscription_cancel', { transaction_id: `P${p.id}`, items: await itensDoPedido(env, p) });
     const l = await db.prepare('SELECT expira FROM licencas WHERE ref=?').bind('pedido:' + p.id).first();
     if (l) await enviar(env, c.email, ...MSG.cancelada(l.expira), c.id);
     return ir('/conta', 'Assinatura cancelada. O acesso continua até o fim do período pago.');

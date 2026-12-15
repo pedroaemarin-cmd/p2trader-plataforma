@@ -5,6 +5,7 @@ import { hex } from './chave.js';
 import { lerPrecos, calcular, condicoes } from './precos.js';
 import { escolhaDe, vagasFundador } from './mp.js';
 import { TERMOS_VERSAO } from './db.js';
+import { lerAnalytics } from './analytics.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const dias = (n) => `${n} ${Number(n) === 1 ? 'dia' : 'dias'}`;
@@ -167,7 +168,15 @@ ${itens.map(([c, n, url, cat]) => `<tr><td><label style="flex-direction:row;colo
 <p class="dim small" style="margin-top:12px">Teste de ${dias(p.teste_dias)} com as 10 ferramentas, só em conta demo, sem cartão e sem cobrança ao terminar. Um teste por pessoa e por conta. Você recebe o passo a passo no e-mail.</p></form>`
     : '<div class="bx"><p class="dim">O teste grátis abre junto com o site.</p></div>';
 
-  return moldura(env, 'Planos e preços MT5', `<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Planos</span>
+  // catálogo para os eventos view_item_list/select_item do GA4 (lido pelo p2-consent.js, só com consentimento)
+  const gaItens = [];
+  const addIt = (id, nome, cat, m, a) => { if (m > 0) gaItens.push({ item_id: id, item_name: nome, item_category: cat, item_variant: 'mensal', price: m }); if (a > 0) gaItens.push({ item_id: id, item_name: nome, item_category: cat, item_variant: 'anual', price: a }); };
+  addIt('FULL', 'P2 Trader Center Full', 'full', p.full.m, p.full.a);
+  if (vagas) addIt('FUNDADOR', 'P2 Trader Center Full - Fundador', 'full', p.fundador.preco, 0);
+  for (const x of pacotes) addIt(x.id, x.nome, 'pacote', x.m, x.a);
+  for (const [c, n] of itens) addIt(c, n, 'ferramentas', p.produtos[c].m, p.produtos[c].a);
+  const gaLista = `<div id="p2-ga-lista" hidden data-itens="${esc(JSON.stringify(gaItens))}"></div>`;
+  return moldura(env, 'Planos e preços MT5', `${gaLista}<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Planos</span>
 <h1>Escolha o seu <span class="gold">P2.</span></h1><p class="lead">Contrate só o que faz sentido para a sua rotina, um pacote ou a suíte completa. Mensal ou anual.</p>
 ${erro ? `<div class="msg e">Não foi possível continuar: ${esc(erro)}</div>` : ''}</div></section>
 <section class="section" style="padding-top:20px"><div class="wrap"><h2 class="sr">Planos principais e teste grátis</h2><div class="plans">${full}${fund}${teste}</div></div></section>
@@ -208,7 +217,7 @@ export async function paginaRevisar(env, form, erro = '') {
   return moldura(env, 'Revisar pedido', `<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Contratação</span>
 <h1>Revise o seu <span class="gold">pedido.</span></h1>${erro ? `<div class="msg e">Não foi possível continuar: ${esc(erro)}</div>` : ''}
 ${calc.fullMaisBarato ? `<div class="msg">O plano Full, com as 10 ferramentas, sai por ${brl(p.full[calc.meses === 12 ? 'a' : 'm'])} por ${per}, igual ou menos que esta seleção. <a class="gold" href="${linkRevisar('FULL', periodo)}">Trocar para o Full</a></div>` : ''}
-<form method="post" action="/v1/checkout">${ocultos}
+<form method="post" action="/v1/checkout" id="p2-checkout" data-ga="${esc(JSON.stringify({ value: calc.valor, currency: 'BRL', items: [{ item_id: calc.fundador ? 'FUNDADOR' : calc.plano === 'AVULSOS' ? calc.produtos.join('+') : calc.plano.replace('PAC:', ''), item_name: calc.nome, item_category: calc.plano === 'AVULSOS' ? 'ferramentas' : calc.plano === 'FULL' || calc.fundador ? 'full' : 'pacote', item_variant: periodo, price: calc.valor, quantity: 1 }] }))}">${ocultos}
 <div class="bx"><h2>Resumo</h2><table><tr><td><b>${esc(calc.nome)}</b>${calc.produtos.length > 1 ? `<div class="dim small">${esc(calc.produtos.map(nomeProd).join(', '))}</div>` : ''}</td><td class="preco"><b style="font-size:22px">${brl(calc.valor)}</b> <span class="dim">/${per}</span></td></tr></table>
 <p class="dim small" style="margin-top:10px"><a class="gold" href="/precos">Alterar o plano</a></p></div>
 <div class="bx"><h2>Forma de pagamento</h2>${calc.fundador ? `<input type="hidden" name="renova" value="auto"><p>${esc(cA.find((x) => x.startsWith('Pagamento')))}</p>`
@@ -231,9 +240,22 @@ export async function lerLegal(db) {
 }
 
 // troca os marcadores %%...%% pelos dados legais e regras atuais (páginas estáticas e moldura)
+const COOKIES_SEM_GA = '<p>Usamos apenas cookies necessários: o de sessão da área do cliente (até 30 dias) e os de acesso restrito do painel de administração e da prévia do site, usados só pelo responsável. Não usamos cookies de publicidade nem ferramentas de rastreamento de terceiros. As fontes do site são hospedadas no próprio domínio.</p>';
+// texto da política com o Google Analytics (versão 1.1). Só aparece no site com o GA no modo "ligado".
+export const COOKIES_COM_GA = `<p><strong>Cookies essenciais</strong> (sempre ativos): sessão da área do cliente (até 30 dias), escolha de cookies (p2consent, 6 meses) e os de acesso restrito do painel e da prévia, usados só pelo responsável. Sem eles o site, o login e a compra não funcionam.</p>
+<p><strong>Cookies analíticos</strong> (só com a sua autorização): usamos o Google Analytics 4, do Google, para saber quantas pessoas visitam o site, quais páginas e ferramentas são mais vistas, de onde vêm as visitas (por exemplo, links de campanha com parâmetros utm) e em que etapa da contratação as pessoas desistem. Os cookies _ga e _ga_* guardam um identificador aleatório do navegador por até 2 anos.</p>
+<p>O que enviamos ao Google: páginas visitadas (sem parâmetros pessoais no endereço), dados técnicos do navegador e do aparelho, cidade ou região aproximada calculada pelo próprio Google, e eventos da contratação: plano, período, valor, moeda e um número de pedido sem dados pessoais. <strong>Nunca enviamos</strong> nome, e-mail, CPF ou CNPJ, telefone, número da conta MetaTrader 5, servidor da corretora, senhas, chaves de licença, dados de cartão, saldos, posições ou operações. O teste grátis e a confirmação de pagamento são registrados pelo nosso servidor apenas quando você autorizou os cookies analíticos naquele navegador.</p>
+<p>Base legal: o seu consentimento (LGPD, art. 7º, I). Você pode aceitar, recusar ou mudar a escolha a qualquer momento em "Preferências de cookies", no rodapé do site. Ao recusar ou revogar, os cookies analíticos são apagados e a coleta para; comprar e usar o teste grátis continua funcionando normalmente. Não usamos publicidade, remarketing nem personalização de anúncios, e os sinais do Google para anúncios ficam desativados.</p>
+<p>O Google pode tratar esses dados fora do Brasil, com as garantias previstas nos termos de proteção de dados do Google e no art. 33 da LGPD. Os dados de eventos ficam guardados no Google Analytics por 14 meses e depois são apagados automaticamente. As fontes do site são hospedadas no próprio domínio.</p>`;
+
 export async function preencherLegal(env, h) {
   if (!h.includes('%%')) return h;
   const lg = await lerLegal(env.DB), p = await lerPrecos(env.DB);
+  const gac = await lerAnalytics(env.DB), gaLigado = gac.modo === 'ligado';
+  h = h.replace(/%%COOKIES%%/g, gaLigado ? COOKIES_COM_GA : COOKIES_SEM_GA)
+    .replace(/%%GA_COMPARTILHA%%/g, gaLigado ? ' e Google (Google Analytics, só com o seu consentimento para cookies analíticos)' : '')
+    .replace(/%%PRIV_VERSAO%%/g, gaLigado ? '1.1' : '1.0')
+    .replace(/%%PRIV_VIGENCIA%%/g, gaLigado && gac.desde ? esc(gac.desde) : '%%VIGENCIA%%');
   const val = (k) => esc(lg[k] || '[a preencher]');
   return h.replace(/%%FORNECEDOR%%/g, val('fornecedor')).replace(/%%DOCUMENTO%%/g, val('documento')).replace(/%%ENDERECO%%/g, val('endereco'))
     .replace(/%%EMAIL%%/g, lg.email ? `<a class="gold" href="mailto:${esc(lg.email)}">${esc(lg.email)}</a>` : '[a preencher]')

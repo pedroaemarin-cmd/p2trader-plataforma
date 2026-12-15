@@ -7,6 +7,7 @@ import { webhook, criarCheckout, criarTeste } from './mp.js';
 import { paginaObrigado } from './loja.js';
 import { areaCliente } from './cliente.js';
 import { rotinaDiaria } from './rotina.js';
+import { lerAnalytics, gaAtivo, contextoGA, paginaRastreavel } from './analytics.js';
 import { lancamento, emPrevia, moldura, emBreve, paginaPrecos, paginaRevisar, servirEstatico } from './site.js';
 
 const texto = (t, status = 200) => new Response(t, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -20,13 +21,26 @@ const SEGURANCA = {
 };
 
 // páginas da área do cliente e do obrigado vêm só com o conteúdo; aqui entram na moldura do site
-async function finalizar(env, r, p) {
+const CSP_GA = "default-src 'self'; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' https://www.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; form-action 'self' https://*.mercadopago.com.br https://*.mercadopago.com; frame-ancestors 'none'; base-uri 'self'";
+
+async function finalizar(env, req, r, p) {
   const t = r.headers.get('X-P2-Moldura');
   if (t) r = await moldura(env, decodeURIComponent(t), await r.text());
-  const out = new Response(r.body, r);
+  let out = new Response(r.body, r);
   for (const [k, v] of Object.entries(SEGURANCA)) if (!out.headers.has(k)) out.headers.set(k, v);
   // confirmações (onsubmit) do painel e da área do cliente
   if (p.startsWith('/admin') || p.startsWith('/conta')) out.headers.set('Content-Security-Policy', SEGURANCA['Content-Security-Policy'].replace("script-src 'none'", "script-src 'unsafe-inline'"));
+  // GA4 + consentimento: só em páginas públicas, e só se o modo permitir (o gtag só carrega depois do "Aceitar")
+  else if (paginaRastreavel(p) && (out.headers.get('Content-Type') || '').includes('text/html')) {
+    const cfg = await lerAnalytics(env.DB);
+    if (cfg.modo !== 'desligado' && gaAtivo(cfg, await emPrevia(req, env.DB))) {
+      const h = (await out.text()).replace('</head>', `<script src="/assets/p2-consent.js?v=1" defer data-ga="${cfg.id}"${cfg.modo === 'teste' ? ' data-debug="1"' : ''}></script></head>`);
+      const hd = new Headers(out.headers);
+      hd.set('Content-Security-Policy', CSP_GA);
+      hd.delete('Content-Length');
+      out = new Response(h, { status: out.status, headers: hd });
+    }
+  }
   return out;
 }
 
@@ -56,18 +70,19 @@ async function rotear(req, env, ctx) {
   const l = await lancamento(db);
   const previa = await emPrevia(req, db);
   const vende = l.vendas || previa;
+  const ga = contextoGA(req, await lerAnalytics(db), previa);
   const aberto = l.site || previa;
 
   if (p === '/v1/checkout' && req.method === 'POST') {
     const f = await req.formData();
     if (!vende) return paginaPrecos(env, { erro: 'a contratação pelo site ainda não foi aberta.', vende: false });
-    try { return Response.redirect(await criarCheckout(env, f, req), 303); }
+    try { return Response.redirect(await criarCheckout(env, f, req, ga), 303); }
     catch (e) { return paginaRevisar(env, f, e.message); }
   }
   if (p === '/v1/teste' && req.method === 'POST') {
     const f = await req.formData();
     if (!vende) return paginaPrecos(env, { erro: 'o teste grátis ainda não foi aberto.', vende: false });
-    try { const r = await criarTeste(env, f, req); return paginaObrigado(`Teste grátis liberado por ${r.dias} ${r.dias === 1 ? 'dia' : 'dias'}, só em conta demo. Enviamos o passo a passo para o seu e-mail. Se não chegar em alguns minutos, confira a caixa de spam e marque como "não é spam".`); }
+    try { const r = await criarTeste(env, f, req, ga); return paginaObrigado(`Teste grátis liberado por ${r.dias} ${r.dias === 1 ? 'dia' : 'dias'}, só em conta demo. Enviamos o passo a passo para o seu e-mail. Se não chegar em alguns minutos, confira a caixa de spam e marque como "não é spam".`); }
     catch (e) { return paginaPrecos(env, { erro: e.message, form: f, vende }); }
   }
 
@@ -102,7 +117,7 @@ async function rotear(req, env, ctx) {
 export default {
   async fetch(req, env, ctx) {
     try {
-      return await finalizar(env, await rotear(req, env, ctx), new URL(req.url).pathname);
+      return await finalizar(env, req, await rotear(req, env, ctx), new URL(req.url).pathname);
     } catch (e) {
       console.error(e);
       return texto('ERRO INTERNO', 500);

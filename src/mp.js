@@ -3,6 +3,7 @@
 import { agora, evento, cfgGet, TERMOS_VERSAO } from './db.js';
 import { lerPrecos, calcular, condicoes } from './precos.js';
 import { CODIGOS } from './passe.js';
+import { gaEvento, itensDoPedido, lerGA, lerAnalytics } from './analytics.js';
 import { hex } from './chave.js';
 import { enviar, MSG } from './email.js';
 
@@ -73,12 +74,12 @@ export async function ligarConta(db, cid, login, srv) {
 // ---------- aceite dos termos ---------------------------------------------------------------
 export async function registrarAceite(db, req, cid, pid, tipo, resumo) {
   await db.prepare('INSERT INTO aceites(quando,cliente_id,pedido_id,tipo,termos,ip,navegador,resumo) VALUES(?,?,?,?,?,?,?,?)')
-    .bind(agora(), cid, pid, tipo, TERMOS_VERSAO, req.headers.get('CF-Connecting-IP') || '', String(req.headers.get('User-Agent') || '').slice(0, 200), String(resumo).slice(0, 4000)).run();
+    .bind(agora(), cid, pid, tipo, (await lerAnalytics(db)).modo === 'ligado' ? TERMOS_VERSAO + ' / privacidade 1.1' : TERMOS_VERSAO, req.headers.get('CF-Connecting-IP') || '', String(req.headers.get('User-Agent') || '').slice(0, 200), String(resumo).slice(0, 4000)).run();
 }
 const exigirAceite = (f) => { if (f.get('aceite') !== '1') throw new Error('para continuar, marque que leu e aceita os termos de uso e a política de privacidade'); };
 
 // ---------- teste gratis -------------------------------------------------------
-export async function criarTeste(env, f, req) {
+export async function criarTeste(env, f, req, ga = null) {
   const db = env.DB;
   const d = validarDados(f);
   exigirAceite(f);
@@ -96,6 +97,8 @@ export async function criarTeste(env, f, req) {
   await db.prepare('UPDATE clientes SET teste_usado=1 WHERE id=?').bind(c.id).run();
   await evento(db, 'teste_gratis', c.id, `${p.teste_dias} dias, conta ${d.login}`);
   await enviar(env, d.email, ...MSG.teste(d.nome, p.teste_dias, AREA), c.id);
+  // teste grátis não é faturamento: evento sem valor
+  await gaEvento(env, ga, 'trial_start', { trial_days: p.teste_dias, items: [{ item_id: 'TESTE', item_name: 'Teste grátis', item_category: 'teste', quantity: 1 }] });
   return { dias: p.teste_dias };
 }
 
@@ -117,7 +120,7 @@ export async function vagasFundador(db, p) {
 }
 
 // devolve a URL do Mercado Pago para onde o comprador deve ir
-export async function criarCheckout(env, f, req) {
+export async function criarCheckout(env, f, req, ga = null) {
   const db = env.DB;
   const d = validarDados(f);
   const { plano, sel, periodo } = escolhaDe(f);
@@ -178,7 +181,7 @@ export async function criarCheckout(env, f, req) {
     await db.prepare("UPDATE pedidos SET status='erro', atualizado=? WHERE id=?").bind(agora(), r.id).run();
     throw e;
   }
-  await db.prepare('UPDATE pedidos SET mp_id=? WHERE id=?').bind(String(mpId), r.id).run();
+  await db.prepare('UPDATE pedidos SET mp_id=?, ga=? WHERE id=?').bind(String(mpId), ga ? JSON.stringify(ga) : '', r.id).run();
   await evento(db, 'pedido_criado', c.id, `#${r.id} ${titulo} R$ ${calc.valor} (${modo}${calc.fundador ? ', fundador' : ''})`);
   await enviar(env, d.email, ...MSG.pedido(r.id, cond), c.id);
   return url;
@@ -207,7 +210,24 @@ async function ativar(env, pedido, dias, pagId, valor) {
     if (c) await enviar(env, c.email, ...MSG.boasVindas(c.nome, pedido.produtos, t + dias * DIA, AREA), pedido.cliente_id);
   }
   await db.prepare("UPDATE pedidos SET status='pago', pago_em=COALESCE(pago_em, ?), atualizado=? WHERE id=?").bind(t, t, pedido.id).run();
+  await gaVenda(env, pedido, !!lic, pagId, valor);
   await evento(db, 'pagamento_aprovado', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}, R$ ${valor}, +${dias} dias`);
+}
+
+// venda confirmada pelo servidor -> GA4 (uma vez por pagamento; a 1ª cobrança é a compra, as seguintes são renovações)
+async function gaVenda(env, pedido, renovacao, pagId, valor) {
+  const ga = lerGA(pedido);
+  if (!ga) return;
+  const db = env.DB;
+  const marca = renovacao ? 'ga_r' + pagId : 'ga_p';
+  const atual = await db.prepare('SELECT avisos FROM pedidos WHERE id=?').bind(pedido.id).first();
+  if ((atual.avisos || '').split(',').includes(marca)) return;
+  await db.prepare("UPDATE pedidos SET avisos=avisos || ? WHERE id=?").bind(marca + ',', pedido.id).run();
+  const v = Number(valor) || Number(pedido.valor);
+  const itens = await itensDoPedido(env, { ...pedido, valor: v });
+  const tid = renovacao ? `P${pedido.id}-${pagId}` : `P${pedido.id}`;
+  await gaEvento(env, ga, 'purchase', { transaction_id: tid, value: v, currency: 'BRL', payment_type: pedido.modo === 'assinatura' ? 'cartao_recorrente' : 'pagamento_unico', items: itens });
+  if (renovacao) await gaEvento(env, ga, 'subscription_renewal', { transaction_id: tid, currency: 'BRL', subscription_value: v, items: itens });
 }
 
 export async function reembolsar(env, pedido, pagId, st) {
@@ -218,6 +238,8 @@ export async function reembolsar(env, pedido, pagId, st) {
   await db.prepare("UPDATE licencas SET status=?, atualizado=? WHERE ref=?").bind(st === 'charged_back' ? 'estornada' : 'reembolsada', t, 'pedido:' + pedido.id).run();
   await db.prepare('UPDATE pedidos SET status=?, atualizado=? WHERE id=?').bind(st, t, pedido.id).run();
   await evento(db, st === 'charged_back' ? 'estorno' : 'reembolso', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}`);
+  const full = await db.prepare('SELECT * FROM pedidos WHERE id=?').bind(pedido.id).first();
+  if (full && full.pago_em) await gaEvento(env, lerGA(full), 'refund', { transaction_id: `P${full.id}`, value: Number(full.valor), currency: 'BRL', items: await itensDoPedido(env, full) });
   const c = await db.prepare('SELECT email FROM clientes WHERE id=?').bind(pedido.cliente_id).first();
   if (c) await enviar(env, c.email, ...MSG.reembolso(pedido.produtos), pedido.cliente_id);
 }
@@ -332,6 +354,7 @@ export async function webhook(req, env, url, ctx) {
           if (st !== ped.status) {
             await db.prepare('UPDATE pedidos SET status=?, atualizado=? WHERE id=?').bind(st, agora(), ped.id).run();
             await evento(db, st, ped.cliente_id, `pedido #${ped.id}`);
+            if (st === 'assinatura_cancelada') await gaEvento(env, lerGA(ped), 'subscription_cancel', { transaction_id: `P${ped.id}`, items: await itensDoPedido(env, ped) });
           }
         }
       }
