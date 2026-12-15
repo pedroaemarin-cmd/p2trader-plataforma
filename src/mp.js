@@ -1,6 +1,6 @@
 // Mercado Pago: criar cobranca (assinatura no cartao ou pagamento avulso) e receber os avisos.
 // Segredos: MP_ACCESS_TOKEN (credencial da aplicacao) e MP_WEBHOOK_SECRET (assinatura secreta dos webhooks).
-import { agora, evento, TERMOS_VERSAO } from './db.js';
+import { agora, evento, cfgGet, TERMOS_VERSAO } from './db.js';
 import { lerPrecos, calcular, condicoes } from './precos.js';
 import { CODIGOS } from './passe.js';
 import { hex } from './chave.js';
@@ -121,10 +121,12 @@ export async function criarCheckout(env, f, req) {
   const db = env.DB;
   const d = validarDados(f);
   const { plano, sel, periodo } = escolhaDe(f);
-  let renova = f.get('renova') === 'auto' ? 'auto' : 'unico';
+  const lanc = JSON.parse((await cfgGet(db, 'lancamento')) || '{}');
+  let renova = lanc.recorrente && f.get('renova') === 'auto' ? 'auto' : 'unico';
   if (!d.cpf) throw new Error('informe o CPF (o Mercado Pago exige para Pix e boleto)');
   const precos = await lerPrecos(db);
   const calc = calcular(precos, plano, sel, periodo);
+  if (calc.fundador && !lanc.recorrente) throw new Error('a oferta Clientes Fundadores não está disponível');
   if (calc.fundador) renova = 'auto';
   exigirAceite(f);
   const modo = renova === 'auto' ? 'assinatura' : 'avulso';

@@ -12,7 +12,7 @@ export const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 // ---------- lançamento e prévia -----------------------------------------------
 export async function lancamento(db) {
   const s = await cfgGet(db, 'lancamento');
-  return { site: false, vendas: false, ...(s ? JSON.parse(s) : {}) };
+  return { site: false, vendas: false, recorrente: false, ...(s ? JSON.parse(s) : {}) };
 }
 export async function salvarLancamento(db, l) { await cfgSet(db, 'lancamento', JSON.stringify(l)); }
 
@@ -124,7 +124,8 @@ export async function paginaPrecos(env, { erro = '', form = null, vende = false 
   const p = await lerPrecos(env.DB);
   const v = form ? Object.fromEntries(['nome', 'email', 'cpf', 'login', 'srv'].map((k) => [k, form.get(k) || ''])) : {};
   const marc = new Set(form ? form.getAll('p') : []);
-  const vagas = p.fundador.ativo ? await vagasFundador(env.DB, p) : null;
+  const rec = (await lancamento(env.DB)).recorrente;
+  const vagas = p.fundador.ativo && rec ? await vagasFundador(env.DB, p) : null;
   const botoes = (plano, m, a) => (vende ? `<div class="actions" style="margin-top:14px">${m > 0 ? `<a class="btn primary" href="${linkRevisar(plano, 'mensal')}">Mensal →</a>` : ''}${a > 0 ? `<a class="btn ghost" href="${linkRevisar(plano, 'anual')}">Anual →</a>` : ''}</div>` : '');
   const anualTxt = (m, a) => (a > 0 ? `<li>Anual: ${brl(a)}${m > 0 && a < m * 12 ? ` (economia de ${brl(m * 12 - a)} sobre 12 mensalidades)` : ''}</li>` : '');
   const itens = CATALOGO.filter(([c]) => p.produtos[c].m > 0 || p.produtos[c].a > 0);
@@ -164,8 +165,8 @@ ${secPac}
 ${itens.length ? `<section class="section" id="comprar"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Monte seu plano</span>${h2('Preços por ferramenta')}${avulsos}</div></section>` : ''}
 <section class="section alt" id="teste"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Conheça antes de contratar</span>${h2('Teste grátis.')}${formTeste}</div></section>
 <section class="section"><div class="wrap faq"><span class="eyebrow">Informações comerciais</span><h2>Perguntas sobre os planos</h2>
-<details><summary>Como funciona a renovação?</summary><p>Você escolhe na hora de pagar. No cartão de crédito com renovação automática, a cobrança se repete a cada mês ou a cada ano, no mesmo valor, até você cancelar; no anual, avisamos por e-mail 30 dias antes. No pagamento único (Pix, boleto ou cartão), você paga o período e recebe um aviso 5 dias antes de vencer. Depois do vencimento há ${p.folga_dias} dias de tolerância antes do bloqueio.</p></details>
-<details><summary>Como cancelo ou peço reembolso?</summary><p>Pela área do cliente, sem multa. O cancelamento interrompe as próximas cobranças e o acesso segue até o fim do período pago. Você pode desistir em até 7 dias depois do pagamento, com reembolso integral, direto pela área do cliente. O acesso é encerrado no reembolso.</p></details>
+<details><summary>Como funciona a renovação?</summary><p>${rec ? 'Você escolhe na hora de pagar. No cartão de crédito com renovação automática, a cobrança se repete a cada mês ou a cada ano, no mesmo valor, até você cancelar; no anual, avisamos por e-mail 30 dias antes. No pagamento único (Pix, boleto ou cartão), você paga o período e recebe um aviso 5 dias antes de vencer.' : 'Não há renovação automática: você paga o período escolhido (mensal ou anual) por Pix, boleto ou cartão e recebe um aviso por e-mail 5 dias antes de vencer. Para continuar, é só pagar o próximo período.'} Depois do vencimento há ${p.folga_dias} dias de tolerância antes do bloqueio.</p></details>
+<details><summary>Como cancelo ou peço reembolso?</summary><p>Pela área do cliente, sem multa. ${rec ? 'O cancelamento interrompe as próximas cobranças e o acesso segue até o fim do período pago.' : 'Como não há cobrança automática, basta não renovar: o acesso segue até o fim do período pago.'} Você pode desistir em até 7 dias depois do pagamento, com reembolso integral, direto pela área do cliente. O acesso é encerrado no reembolso.</p></details>
 <details><summary>Em quantas contas posso usar?</summary><p>Em até 2 contas MetaTrader 5 ao mesmo tempo (por exemplo, uma real e uma demo). Você troca as contas pela área do cliente.</p></details>
 <details><summary>Preciso de internet o tempo todo?</summary><p>O MT5 confere a licença pela internet a cada 5 minutos. Se a conexão cair, as ferramentas seguem funcionando por até 72 horas.</p></details>
 <details><summary>O que acontece com minhas posições se a licença vencer?</summary><p>As ferramentas bloqueiam novas entradas. Na Boleta e no Super DOM, os comandos de zerar a posição e cancelar ordens continuam disponíveis, e a Boleta continua gerenciando a grade das posições já abertas. O vencimento não zera posições automaticamente: acompanhe sempre suas operações também pela corretora.</p></details>
@@ -180,12 +181,14 @@ export async function paginaRevisar(env, form, erro = '') {
   const { plano, sel, periodo } = escolhaDe(form);
   let calc;
   try { calc = calcular(p, plano, sel, periodo); } catch (e) { return paginaPrecos(env, { erro: e.message, form, vende: true }); }
+  const rec = (await lancamento(env.DB)).recorrente;
+  if (calc.fundador && !rec) return paginaPrecos(env, { erro: 'a oferta Clientes Fundadores não está disponível', vende: true });
   if (calc.fundador) {
     const vg = await vagasFundador(env.DB, p);
     if (!vg.livres) return paginaPrecos(env, { erro: 'as vagas de Cliente Fundador estão esgotadas no momento', vende: true });
   }
   const v = Object.fromEntries(['nome', 'email', 'cpf', 'login', 'srv'].map((k) => [k, form.get(k) || '']));
-  const renova = calc.fundador ? 'auto' : form.get('renova') === 'auto' ? 'auto' : 'unico';
+  const renova = calc.fundador ? 'auto' : rec && form.get('renova') === 'auto' ? 'auto' : 'unico';
   const cA = condicoes(p, calc, 'auto'), cU = condicoes(p, calc, 'unico');
   const comuns = cA.filter((x) => !x.startsWith('Pagamento'));
   const opc = (val, txt) => `<label style="flex-direction:row;align-items:flex-start;color:var(--ink);margin:8px 0"><input type="radio" name="renova" value="${val}" ${renova === val ? 'checked' : ''} required><span>${esc(txt)}</span></label>`;
@@ -198,7 +201,7 @@ ${calc.fullMaisBarato ? `<div class="msg">O plano Full, com as 10 ferramentas, s
 <div class="bx"><h2>Resumo</h2><table><tr><td><b>${esc(calc.nome)}</b>${calc.produtos.length > 1 ? `<div class="dim small">${esc(calc.produtos.map(nomeProd).join(', '))}</div>` : ''}</td><td class="preco"><b style="font-size:22px">${brl(calc.valor)}</b> <span class="dim">/${per}</span></td></tr></table>
 <p class="dim small" style="margin-top:10px"><a class="gold" href="/precos">Alterar o plano</a></p></div>
 <div class="bx"><h2>Forma de pagamento</h2>${calc.fundador ? `<input type="hidden" name="renova" value="auto"><p>${esc(cA.find((x) => x.startsWith('Pagamento')))}</p>`
-    : opc('unico', cU.find((x) => x.startsWith('Pagamento'))) + opc('auto', cA.find((x) => x.startsWith('Pagamento')))}</div>
+    : rec ? opc('unico', cU.find((x) => x.startsWith('Pagamento'))) + opc('auto', cA.find((x) => x.startsWith('Pagamento'))) : `<input type="hidden" name="renova" value="unico"><p>${esc(cU.find((x) => x.startsWith('Pagamento')))}</p>`}</div>
 <div class="bx"><h2>Seus dados</h2>${camposCliente(v)}</div>
 <div class="bx"><h2>Condições da contratação</h2><ul style="margin:0;padding-left:18px">${comuns.map((x) => `<li style="margin:7px 0">${esc(x)}</li>`).join('')}</ul>
 ${caixaAceite(' e as condições acima')}<button class="full">Ir para o pagamento seguro (Mercado Pago)</button>

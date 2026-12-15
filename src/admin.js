@@ -218,7 +218,9 @@ async function pgLancamento(db, msg) {
 <table><tr><td>Site publico (p2trader.com.br)</td><td>${st(l.site, 'ABERTO', 'FECHADO - visitantes veem "em breve"')}</td>
 <td><form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lanc"><input type="hidden" name="campo" value="site"><button class="${l.site ? 'red' : ''}">${l.site ? 'Fechar site' : 'Abrir site'}</button></form></td></tr>
 <tr><td>Vendas e teste gratis</td><td>${st(l.vendas, 'ABERTAS', 'FECHADAS - sem cobranca')}</td>
-<td><form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lanc"><input type="hidden" name="campo" value="vendas"><button class="${l.vendas ? 'red' : ''}">${l.vendas ? 'Fechar vendas' : 'Abrir vendas'}</button></form></td></tr></table>
+<td><form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lanc"><input type="hidden" name="campo" value="vendas"><button class="${l.vendas ? 'red' : ''}">${l.vendas ? 'Fechar vendas' : 'Abrir vendas'}</button></form></td></tr>
+<tr><td>Cartao com renovacao automatica<div class="dim">desligado: so pagamento unico (Pix, boleto ou cartao). A oferta Fundadores depende disto.</div></td><td>${st(l.recorrente, 'LIGADO', 'DESLIGADO')}</td>
+<td><form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lanc"><input type="hidden" name="campo" value="recorrente"><button class="sec">${l.recorrente ? 'Desligar' : 'Ligar'}</button></form></td></tr></table>
 <p class="dim">A area do cliente, o painel e as licencas do MT5 funcionam sempre, aberto ou fechado.</p></div>
 <div class="card"><h2>Dados legais (aparecem nos termos de uso e na privacidade)</h2>
 <p class="dim">Obrigatorios para vender pela internet (Decreto 7.962/2013): nome, CPF ou CNPJ, endereco e contato.</p>
@@ -372,11 +374,11 @@ async function acao(db, f, host = '') {
       return ir('/admin/arquivos', 'Arquivo removido.');
     case 'lanc': {
       const l = await lancamento(db);
-      const c = f.get('campo') === 'vendas' ? 'vendas' : 'site';
+      const c = ['vendas', 'recorrente'].includes(f.get('campo')) ? f.get('campo') : 'site';
       l[c] = !l[c];
       await salvarLancamento(db, l);
       await evento(db, 'lancamento', null, `${c} ${l[c] ? 'aberto' : 'fechado'}`);
-      return ir('/admin/lancamento', `${c === 'site' ? 'Site' : 'Vendas'} ${l[c] ? 'aberto(as)' : 'fechado(as)'}.`);
+      return ir('/admin/lancamento', c === 'recorrente' ? `Renovacao automatica ${l[c] ? 'ligada' : 'desligada'}.` : `${c === 'site' ? 'Site' : 'Vendas'} ${l[c] ? 'aberto(as)' : 'fechado(as)'}.`);
     }
     case 'legal': {
       const lg = {};
