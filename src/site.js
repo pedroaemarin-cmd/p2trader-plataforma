@@ -7,6 +7,7 @@ import { escolhaDe, vagasFundador } from './mp.js';
 import { TERMOS_VERSAO } from './db.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const dias = (n) => `${n} ${Number(n) === 1 ? 'dia' : 'dias'}`;
 export const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 
 // ---------- lançamento e prévia -----------------------------------------------
@@ -59,7 +60,7 @@ export const CSS_APP = `
 .p2app .ok{color:var(--green)}.p2app .bad{color:#ef6b6b}.p2app .dim{color:var(--muted)}.p2app .small{font-size:13px}
 .p2app .msg{padding:13px 16px;border-radius:10px;background:#16231d;border:1px solid #2f6b52;margin:16px 0}.p2app .msg.e{background:#2a1a1a;border-color:#7a3434}
 .p2app .preco{white-space:nowrap;text-align:right}.p2app .tot{font-size:13px;color:var(--muted);margin-top:8px}
-.p2app ol li{margin:6px 0}
+.p2app ol li{margin:6px 0}.sr{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .ajuda{margin:6px 0 4px}.ajuda summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:8px;color:var(--gold);font-size:13px;font-weight:600}
 .ajuda summary::-webkit-details-marker{display:none}.ajuda summary i{font-style:normal;width:20px;height:20px;border-radius:50%;background:var(--gold);color:#14120b;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:800}
 .ajuda>div{margin-top:10px;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:#0f1117;font-size:14px;color:var(--muted)}.ajuda>div b{color:var(--ink)}
@@ -67,15 +68,24 @@ export const CSS_APP = `
 @media(max-width:620px){.p2app .cat{display:none}.p2app .bx{padding:16px 14px}.p2app td,.p2app th{padding:10px 5px}}`;
 
 // devolve a página completa: titulo, conteúdo do <main>, sem indexação
-export async function moldura(env, titulo, mainHtml, descricao, status = 200) {
+// devolve a página completa. Por padrão noindex (revisão, conta, erros); indexar=true só em páginas públicas com o site aberto.
+export async function moldura(env, titulo, mainHtml, descricao, status = 200, { indexar = false, canonico = '' } = {}) {
   let h = await lerModelo(env);
-  h = h.replace(/<title>[^<]*<\/title>/, `<title>${esc(titulo)} | P2 Trader Center</title>`)
-    .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${esc(descricao || 'P2 Trader Center')}">`)
-    .replace(/<link rel="canonical"[^>]*>/, '')
+  const t = `${esc(titulo)} | P2 Trader Center`, d = esc(descricao || 'P2 Trader Center');
+  h = h.replace(/<title>[^<]*<\/title>/, `<title>${t}</title>`)
+    .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${d}">`)
+    .replace(/<meta property="og:title" content="[^"]*">/, `<meta property="og:title" content="${t}">`)
+    .replace(/<meta property="og:description" content="[^"]*">/, `<meta property="og:description" content="${d}">`)
+    .replace(/<link rel="canonical"[^>]*>/, canonico ? `<link rel="canonical" href="${canonico}">` : '')
+    .replace(/<meta property="og:url" content="[^"]*">/, canonico ? `<meta property="og:url" content="${canonico}">` : '')
     .replace('</head>', `<style>${CSS_APP}</style></head>`);
+  if (indexar) h = h.replace('<meta name="robots" content="noindex,nofollow">', '');
   const i = h.indexOf('<main>'), j = h.indexOf('</main>');
   h = h.slice(0, i) + '<main>' + mainHtml + h.slice(j);
-  return new Response(h, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
+  h = await preencherLegal(env, h);
+  const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' };
+  if (!indexar) headers['X-Robots-Tag'] = 'noindex';
+  return new Response(h, { status, headers });
 }
 
 export function emBreve(env) {
@@ -120,7 +130,7 @@ const linkRevisar = (plano, periodo) => `/precos/revisar?plano=${encodeURICompon
 const h2 = (t) => `<h2 style="font-size:clamp(28px,3.5vw,40px);color:var(--ink);text-transform:none;letter-spacing:-.04em;margin:8px 0 10px">${t}</h2>`;
 
 // erro: texto; form: FormData do envio anterior; vende: vendas abertas (ou prévia)
-export async function paginaPrecos(env, { erro = '', form = null, vende = false } = {}) {
+export async function paginaPrecos(env, { erro = '', form = null, vende = false, indexar = false } = {}) {
   const p = await lerPrecos(env.DB);
   const v = form ? Object.fromEntries(['nome', 'email', 'cpf', 'login', 'srv'].map((k) => [k, form.get(k) || ''])) : {};
   const marc = new Set(form ? form.getAll('p') : []);
@@ -137,7 +147,7 @@ export async function paginaPrecos(env, { erro = '', form = null, vende = false 
 <p>As 10 ferramentas pelo preço de fundador nas ${p.fundador.meses} primeiras mensalidades seguidas, no cartão com renovação automática. Depois, preço regular do Full, com aviso 30 dias antes.</p>
 <ul class="checklist"><li>${vagas.livres ? `${vagas.livres} de ${p.fundador.vagas} vagas disponíveis` : 'Vagas esgotadas'}</li><li>Sem fidelidade: cancele quando quiser</li></ul>
 ${vende && vagas.livres ? `<div class="actions" style="margin-top:14px"><a class="btn primary" href="${linkRevisar('FUNDADOR', 'mensal')}">Quero ser fundador →</a></div>` : ''}</article>` : '';
-  const teste = `<article class="plan"><span class="eyebrow">Teste grátis</span><h3>${p.teste_dias} dias</h3><div class="price">R$ 0 <small>sem cartão</small></div>
+  const teste = `<article class="plan"><span class="eyebrow">Teste grátis</span><h3>${dias(p.teste_dias)}</h3><div class="price">R$ 0 <small>sem cartão</small></div>
 <p>As 10 ferramentas em conta demo, para conhecer antes de contratar.</p><ul class="checklist"><li>Só em conta de demonstração</li><li>Sem cobrança ao terminar</li></ul><a class="btn ghost" href="#teste">Liberar teste →</a></article>`;
 
   const pacotes = p.pacotes.filter((x) => x.m > 0 || x.a > 0);
@@ -154,25 +164,26 @@ ${itens.map(([c, n, url, cat]) => `<tr><td><label style="flex-direction:row;colo
     : `<div class="bx">${tabela}<p class="dim small">A contratação pelo site abre em breve.</p></div>`) : '';
 
   const formTeste = vende ? `<form method="post" action="/v1/teste" class="bx">${camposCliente(v)}${caixaAceite()}<button class="full">Liberar teste grátis</button>
-<p class="dim small" style="margin-top:12px">Teste de ${p.teste_dias} dias com as 10 ferramentas, só em conta demo, sem cartão e sem cobrança ao terminar. Um teste por pessoa e por conta. Você recebe o passo a passo no e-mail.</p></form>`
+<p class="dim small" style="margin-top:12px">Teste de ${dias(p.teste_dias)} com as 10 ferramentas, só em conta demo, sem cartão e sem cobrança ao terminar. Um teste por pessoa e por conta. Você recebe o passo a passo no e-mail.</p></form>`
     : '<div class="bx"><p class="dim">O teste grátis abre junto com o site.</p></div>';
 
-  return moldura(env, 'Planos e preços', `<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Planos</span>
+  return moldura(env, 'Planos e preços MT5', `<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Planos</span>
 <h1>Escolha o seu <span class="gold">P2.</span></h1><p class="lead">Contrate só o que faz sentido para a sua rotina, um pacote ou a suíte completa. Mensal ou anual.</p>
 ${erro ? `<div class="msg e">Não foi possível continuar: ${esc(erro)}</div>` : ''}</div></section>
-<section class="section" style="padding-top:20px"><div class="wrap"><div class="plans">${full}${fund}${teste}</div></div></section>
+<section class="section" style="padding-top:20px"><div class="wrap"><h2 class="sr">Planos principais e teste grátis</h2><div class="plans">${full}${fund}${teste}</div></div></section>
 ${secPac}
 ${itens.length ? `<section class="section" id="comprar"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Monte seu plano</span>${h2('Preços por ferramenta')}${avulsos}</div></section>` : ''}
 <section class="section alt" id="teste"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Conheça antes de contratar</span>${h2('Teste grátis.')}${formTeste}</div></section>
 <section class="section"><div class="wrap faq"><span class="eyebrow">Informações comerciais</span><h2>Perguntas sobre os planos</h2>
-<details><summary>Como funciona a renovação?</summary><p>${rec ? 'Você escolhe na hora de pagar. No cartão de crédito com renovação automática, a cobrança se repete a cada mês ou a cada ano, no mesmo valor, até você cancelar; no anual, avisamos por e-mail 30 dias antes. No pagamento único (Pix, boleto ou cartão), você paga o período e recebe um aviso 5 dias antes de vencer.' : 'Não há renovação automática: você paga o período escolhido (mensal ou anual) por Pix, boleto ou cartão e recebe um aviso por e-mail 5 dias antes de vencer. Para continuar, é só pagar o próximo período.'} Depois do vencimento há ${p.folga_dias} dias de tolerância antes do bloqueio.</p></details>
+<details><summary>Como funciona a renovação?</summary><p>${rec ? 'Você escolhe na hora de pagar. No cartão de crédito com renovação automática, a cobrança se repete a cada mês ou a cada ano, no mesmo valor, até você cancelar; no anual, avisamos por e-mail 30 dias antes. No pagamento único (Pix, boleto ou cartão), você paga o período e recebe um aviso 5 dias antes de vencer.' : 'Não há renovação automática: você paga o período escolhido (mensal ou anual) por Pix, boleto ou cartão e recebe um aviso por e-mail 5 dias antes de vencer. Para continuar, é só pagar o próximo período.'} Depois do vencimento há ${dias(p.folga_dias)} de tolerância antes do bloqueio.</p></details>
 <details><summary>Como cancelo ou peço reembolso?</summary><p>Pela área do cliente, sem multa. ${rec ? 'O cancelamento interrompe as próximas cobranças e o acesso segue até o fim do período pago.' : 'Como não há cobrança automática, basta não renovar: o acesso segue até o fim do período pago.'} Você pode desistir em até 7 dias depois do pagamento, com reembolso integral, direto pela área do cliente. O acesso é encerrado no reembolso.</p></details>
 <details><summary>Em quantas contas posso usar?</summary><p>Em até 2 contas MetaTrader 5 ao mesmo tempo (por exemplo, uma real e uma demo). Você troca as contas pela área do cliente.</p></details>
 <details><summary>Preciso de internet o tempo todo?</summary><p>O MT5 confere a licença pela internet a cada 5 minutos. Se a conexão cair, as ferramentas seguem funcionando por até 72 horas.</p></details>
 <details><summary>O que acontece com minhas posições se a licença vencer?</summary><p>As ferramentas bloqueiam novas entradas. Na Boleta e no Super DOM, os comandos de zerar a posição e cancelar ordens continuam disponíveis, e a Boleta continua gerenciando a grade das posições já abertas. O vencimento não zera posições automaticamente: acompanhe sempre suas operações também pela corretora.</p></details>
 <details><summary>Produtos lançados depois entram no Full?</summary><p>Não necessariamente. O Full inclui as 10 ferramentas listadas nesta página e as atualizações delas durante a assinatura.</p></details>
 <details><summary>O teste garante que terei lucro?</summary><p>Não. O teste permite conhecer as funcionalidades e não demonstra resultados futuros de negociação.</p></details></div></section>`,
-  'Planos, preços e teste grátis das ferramentas P2 para MetaTrader 5.');
+  `Compare ferramentas individuais, quatro pacotes e o plano Full para MetaTrader 5. Teste grátis de ${dias(p.teste_dias)} em conta demo.`,
+  200, { indexar: indexar && !erro && !form, canonico: 'https://p2trader.com.br/precos' });
 }
 
 // revisão do pedido: resumo, forma de pagamento, dados e aceite expresso dos termos antes de ir ao Mercado Pago
@@ -206,7 +217,7 @@ ${calc.fullMaisBarato ? `<div class="msg">O plano Full, com as 10 ferramentas, s
 <div class="bx"><h2>Condições da contratação</h2><ul style="margin:0;padding-left:18px">${comuns.map((x) => `<li style="margin:7px 0">${esc(x)}</li>`).join('')}</ul>
 ${caixaAceite(' e as condições acima')}<button class="full">Ir para o pagamento seguro (Mercado Pago)</button>
 <p class="dim small" style="margin-top:12px">O valor é conferido de novo no servidor. Você recebe uma cópia destas condições por e-mail.</p></div></form></div></section>`,
-  'Revisão do pedido P2 Trader Center.');
+  'Revisão do pedido: resumo, forma de pagamento, condições e aceite dos termos antes do pagamento seguro pelo Mercado Pago.');
 }
 
 // dados legais (preenchidos pelo Pedro no painel, aba Lancamento)
@@ -219,19 +230,24 @@ export async function lerLegal(db) {
   return s ? JSON.parse(s) : {};
 }
 
+// troca os marcadores %%...%% pelos dados legais e regras atuais (páginas estáticas e moldura)
+export async function preencherLegal(env, h) {
+  if (!h.includes('%%')) return h;
+  const lg = await lerLegal(env.DB), p = await lerPrecos(env.DB);
+  const val = (k) => esc(lg[k] || '[a preencher]');
+  return h.replace(/%%FORNECEDOR%%/g, val('fornecedor')).replace(/%%DOCUMENTO%%/g, val('documento')).replace(/%%ENDERECO%%/g, val('endereco'))
+    .replace(/%%EMAIL%%/g, lg.email ? `<a class="gold" href="mailto:${esc(lg.email)}">${esc(lg.email)}</a>` : '[a preencher]')
+    .replace(/%%ATENDIMENTO%%/g, lg.atendimento ? ' ou ' + esc(lg.atendimento) : '').replace(/%%VIGENCIA%%/g, val('vigencia'))
+    .replace(/%%FOLGA%% dias/g, dias(p.folga_dias)).replace(/%%TESTE%% dias/g, dias(p.teste_dias))
+    .replace(/%%FOLGA%%/g, String(p.folga_dias)).replace(/%%TESTE%%/g, String(p.teste_dias));
+}
+
 // serve as páginas estáticas: preenche os dados legais e tira o noindex quando o site estiver aberto
 export async function servirEstatico(env, req, aberto) {
   const r = await env.ASSETS.fetch(req);
   if (!(r.headers.get('Content-Type') || '').includes('text/html')) return r;
   let h = await r.text();
-  if (h.includes('%%')) {
-    const lg = await lerLegal(env.DB), p = await lerPrecos(env.DB);
-    const val = (k) => esc(lg[k] || '[a preencher]');
-    h = h.replace(/%%FORNECEDOR%%/g, val('fornecedor')).replace(/%%DOCUMENTO%%/g, val('documento')).replace(/%%ENDERECO%%/g, val('endereco'))
-      .replace(/%%EMAIL%%/g, lg.email ? `<a class="gold" href="mailto:${esc(lg.email)}">${esc(lg.email)}</a>` : '[a preencher]')
-      .replace(/%%ATENDIMENTO%%/g, lg.atendimento ? ' ou ' + esc(lg.atendimento) : '').replace(/%%VIGENCIA%%/g, val('vigencia'))
-      .replace(/%%FOLGA%%/g, String(p.folga_dias)).replace(/%%TESTE%%/g, String(p.teste_dias));
-  }
+  h = await preencherLegal(env, h);
   if (aberto) h = h.replace('<meta name="robots" content="noindex,nofollow">', '');
   const out = new Response(h, r);
   out.headers.set('Content-Type', 'text/html; charset=utf-8');

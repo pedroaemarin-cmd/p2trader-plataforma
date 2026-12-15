@@ -23,3 +23,18 @@ O backup dela e mostrado so para o Pedro, no painel.
 ## Banco
 
 D1 `p2trader`. As tabelas sao criadas sozinhas no primeiro acesso (`src/db.js`).
+
+## Google Analytics 4 (preparado, NÃO ativado)
+
+O site não carrega nenhum script de rastreamento. A CSP bloqueia scripts (`script-src 'none'`) nas páginas públicas.
+Antes de ativar:
+1. Atualizar a política de privacidade (finalidade, base legal, Google como operador, transferência internacional, retenção).
+2. Banner de consentimento: o GA4 só carrega depois do "aceito" (Consent Mode), com a opção de recusar tão fácil quanto aceitar.
+3. Liberar na CSP só `https://www.googletagmanager.com` e `https://*.google-analytics.com`, e só quando houver consentimento.
+
+Eventos de funil planejados (sem CPF, e-mail, nome, número da conta MT5 ou qualquer identificador pessoal):
+- `ver_precos`: abriu /precos
+- `revisar_pedido`: abriu /precos/revisar (plano e período, sem dados pessoais)
+- `iniciar_checkout`: enviou o formulário e foi para o Mercado Pago
+- `teste_ativado`: teste grátis liberado
+- `pagamento_confirmado`: enviado pelo servidor (Measurement Protocol) quando o webhook aprova o pedido, com `transaction_id` = número do pedido para não duplicar

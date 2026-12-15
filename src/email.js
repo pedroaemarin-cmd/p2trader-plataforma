@@ -78,7 +78,7 @@ export const MSG = {
   renovado: (prods, ate) => ['Pagamento aprovado - P2 TRADER', 'Assinatura renovada',
     `Recebemos o pagamento. <b>${esc(nomesProdutos(prods))}</b> continua liberado até <b>${diaBR(ate)}</b>.`],
   teste: (nome, dias, url) => ['Seu teste grátis da P2 TRADER', `Teste liberado, ${nome.split(' ')[0]}!`,
-    `Você tem <b>${dias} dias</b> com todos os produtos, em conta demo.${PASSOS}${botao(url, 'Baixar os produtos')}`],
+    `Você tem <b>${dias} ${dias === 1 ? 'dia' : 'dias'}</b> com todos os produtos, em conta demo.${PASSOS}${botao(url, 'Baixar os produtos')}`],
   recusado: (url) => ['Não conseguimos cobrar sua assinatura - P2 TRADER', 'Pagamento não aprovado',
     `A cobrança da sua assinatura foi recusada. O Mercado Pago vai tentar de novo nos próximos dias. Se preferir, confira o cartão cadastrado ou pague o período por Pix.${botao(url, 'Abrir área do cliente')}`],
   reembolso: (prods) => ['Reembolso confirmado - P2 TRADER', 'Reembolso confirmado',
