@@ -83,7 +83,7 @@ async function painel(db, c, msg) {
 <li>Coloque os produtos no gráfico. Versão nova? O painel avisa e é só baixar o zip de novo.</li></ol>`
     : '<p class="dim">Você não tem produtos ativos no momento.</p>';
 
-  return paginaSite('Minha conta', `<span class="eyebrow">Área do cliente</span><h1>Olá, ${esc(c.nome.split(' ')[0] || c.email)}</h1><p class="dim">${esc(c.email)}</p>
+  return paginaSite('Minha conta', `<span class="eyebrow">Área do cliente</span><h1>Olá, ${esc(c.nome.split(' ')[0] || c.email)}</h1><p class="dim">Conectado como <b>${esc(c.email)}</b>. Não é você? <a class="gold" href="/conta/sair">Sair</a></p>
 <div class="bx"><h2>Minhas licenças</h2><table><tr><th>Produtos</th><th>Vale até</th><th>Situação</th></tr>${ll || '<tr><td colspan=3 class="dim">nenhuma licença</td></tr>'}</table>
 <p style="margin-top:14px"><a class="bt sec" href="/precos">${ativas.length ? 'Renovar ou adicionar produtos' : 'Assinar'}</a></p></div>
 <div class="bx"><h2>Downloads</h2>${baixar}</div>
@@ -165,10 +165,10 @@ async function baixar(env, c) {
 }
 
 // ---------- login ------------------------------------------------------------------
-function pagLogin(msg) {
+function pagLogin(msg, email = '') {
   return paginaSite('Área do cliente', `<span class="eyebrow">P2 Trader Center</span><h1>Área do cliente</h1>
 <div class="bx"><h2>Entrar</h2><p class="dim">Digite o e-mail usado na compra. Enviamos um link de acesso, sem senha.</p>
-<form method="post" action="/conta/link" class="row"><label style="flex:3">E-mail<input type="email" name="email" required autocomplete="email" placeholder="seu@email.com"></label><button>Receber link de acesso</button></form></div>`, msg);
+<form method="post" action="/conta/link" class="row"><label style="flex:3">E-mail<input type="email" name="email" required autocomplete="email" placeholder="seu@email.com" value="${esc(email)}"></label><button>Receber link de acesso</button></form></div>`, msg);
 }
 
 export async function areaCliente(req, env, url) {
@@ -198,7 +198,12 @@ export async function areaCliente(req, env, url) {
   }
   if (p === '/conta/sair') return new Response(null, { status: 303, headers: { Location: '/conta', 'Set-Cookie': 'p2cli=; Path=/; Max-Age=0' } });
   const c = await sessao(req, db);
-  if (!c) return pagLogin(url.searchParams.get('m') || '');
+  // links dos e-mails trazem ?para=<e-mail do destinatário>. Se este navegador estiver logado em OUTRO cliente,
+  // sai dessa sessão e pede o login do destinatário (evita abrir a área de outra pessoa no mesmo computador).
+  const para = String(url.searchParams.get('para') || '').trim().toLowerCase().slice(0, 120);
+  if (c && para && para !== c.email)
+    return new Response(null, { status: 303, headers: { Location: '/conta?para=' + encodeURIComponent(para) + '&m=' + encodeURIComponent('Este navegador estava conectado em outra conta. Entre com o e-mail ' + para + '.'), 'Set-Cookie': 'p2cli=; Path=/; Max-Age=0' } });
+  if (!c) return pagLogin(url.searchParams.get('m') || '', para);
   if (p === '/conta/baixar') return baixar(env, c);
   if (p === '/conta/acao' && req.method === 'POST') {
     try { return await acao(env, c, await req.formData()); }

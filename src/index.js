@@ -67,7 +67,7 @@ async function rotear(req, env, ctx) {
   if (p === '/v1/teste' && req.method === 'POST') {
     const f = await req.formData();
     if (!vende) return paginaPrecos(env, { erro: 'o teste grátis ainda não foi aberto.', vende: false });
-    try { const r = await criarTeste(env, f, req); return paginaObrigado(`Teste grátis liberado por ${r.dias} dias, só em conta demo. Enviamos o passo a passo para o seu e-mail.`); }
+    try { const r = await criarTeste(env, f, req); return paginaObrigado(`Teste grátis liberado por ${r.dias} dias, só em conta demo. Enviamos o passo a passo para o seu e-mail. Se não chegar em alguns minutos, confira a caixa de spam e marque como "não é spam".`); }
     catch (e) { return paginaPrecos(env, { erro: e.message, form: f, vende }); }
   }
 

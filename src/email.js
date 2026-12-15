@@ -17,8 +17,19 @@ function moldura(titulo, corpoHtml) {
 }
 export const botao = (url, txt) => `<p style="margin:22px 0"><a href="${esc(url)}" style="background:#f5b800;color:#111;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;display:inline-block">${esc(txt)}</a></p>`;
 
+// versão em texto puro do e-mail (e-mails só com HTML caem mais no spam)
+function textoSimples(titulo, html) {
+  const t = html.replace(/<a [^>]*href="([^"]+)"[^>]*>([^<]*)<\/a>/g, '$2: $1')
+    .replace(/<li[^>]*>/g, '- ').replace(/<br\s*\/?>|<\/(p|li|ol|ul|div)>/g, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+  return `P2 TRADER\n\n${titulo}\n\n${t}\n\n--\nP2 TRADER - p2trader.com.br\nDúvidas? É só responder este e-mail ou escrever para atendimento@p2trader.com.br.`;
+}
+
 export async function enviar(env, para, assunto, titulo, corpoHtml, clienteId) {
   const db = env.DB;
+  // links para a área do cliente levam o e-mail do destinatário (ver cliente.js, parâmetro "para")
+  corpoHtml = corpoHtml.replace(/href="https:\/\/p2trader\.com\.br\/conta"/g, `href="https://p2trader.com.br/conta?para=${encodeURIComponent(para)}"`);
   if (env.DEV) console.log('EMAIL', para, assunto, corpoHtml);
   if (!env.RESEND_API_KEY) { await evento(db, 'email_nao_enviado', clienteId, `${assunto} -> ${para} (sem RESEND_API_KEY)`); return false; }
   try {
@@ -26,8 +37,8 @@ export async function enviar(env, para, assunto, titulo, corpoHtml, clienteId) {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        from: env.EMAIL_DE || 'P2 TRADER <nao-responda@p2trader.com.br>',
-        to: [para], subject: assunto, html: moldura(titulo, corpoHtml),
+        from: env.EMAIL_DE || 'P2 TRADER <atendimento@p2trader.com.br>',
+        to: [para], subject: assunto, html: moldura(titulo, corpoHtml), text: textoSimples(titulo, corpoHtml),
         ...(env.EMAIL_RESPOSTA ? { reply_to: env.EMAIL_RESPOSTA } : {}),
       }),
     });
