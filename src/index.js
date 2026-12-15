@@ -7,7 +7,7 @@ import { webhook, criarCheckout, criarTeste } from './mp.js';
 import { paginaObrigado } from './loja.js';
 import { areaCliente } from './cliente.js';
 import { rotinaDiaria } from './rotina.js';
-import { lerAnalytics, gaAtivo, contextoGA, paginaRastreavel } from './analytics.js';
+import { lerAnalytics, gaAtivo, contextoGA, paginaRastreavel, revogarGA } from './analytics.js';
 import { lancamento, emPrevia, moldura, emBreve, paginaPrecos, paginaRevisar, servirEstatico } from './site.js';
 
 const texto = (t, status = 200) => new Response(t, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
@@ -34,7 +34,7 @@ async function finalizar(env, req, r, p) {
   else if (paginaRastreavel(p) && (out.headers.get('Content-Type') || '').includes('text/html')) {
     const cfg = await lerAnalytics(env.DB);
     if (cfg.modo !== 'desligado' && gaAtivo(cfg, await emPrevia(req, env.DB))) {
-      const h = (await out.text()).replace('</head>', `<script src="/assets/p2-consent.js?v=1" defer data-ga="${cfg.id}"${cfg.modo === 'teste' ? ' data-debug="1"' : ''}></script></head>`);
+      const h = (await out.text()).replace('</head>', `<script src="/assets/p2-consent.js?v=2" defer data-ga="${cfg.id}"${cfg.modo === 'teste' ? ' data-debug="1"' : ''}></script></head>`);
       const hd = new Headers(out.headers);
       hd.set('Content-Security-Policy', CSP_GA);
       hd.delete('Content-Length');
@@ -59,6 +59,8 @@ async function rotear(req, env, ctx) {
     return passe ? texto(passe) : texto('DADOS INVALIDOS', 400);
   }
   if (p === '/v1/saude') return texto('ok');
+  // revogação do consentimento analítico (chamada pelo banner antes de apagar os cookies _ga)
+  if (p === '/v1/consentimento' && req.method === 'POST') { await revogarGA(db, req); return new Response(null, { status: 204 }); }
   if (p === '/v1/mp/webhook' && req.method === 'POST') return webhook(req, env, url, ctx);
 
   // painel do dono e área do cliente - sempre disponíveis

@@ -4,7 +4,7 @@ import { chaveExiste, gerarChave, importarChave, chavePublica, sementeBackup, he
 import { PRODUTOS, CODIGOS } from './passe.js';
 import { lerPrecos, salvarPrecos, TABELA_ATLAS } from './precos.js';
 import { vagasFundador } from './mp.js';
-import { lerAnalytics, salvarAnalytics } from './analytics.js';
+import { lerAnalytics, salvarAnalytics, gaValidar, exemplosServidor } from './analytics.js';
 import { lancamento, salvarLancamento, cookiePrevia, CAMPOS_LEGAIS, lerLegal } from './site.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -217,6 +217,9 @@ async function cardGA(db) {
   return `<div class="card"><h2>Google Analytics 4</h2><p>${st}</p>
 <form method="post" action="/admin/acao" class="row"><input type="hidden" name="acao" value="ga_id"><label>ID de medicao<input name="id" value="${esc(a.id)}" size="16"></label><button class="sec">Salvar ID</button></form>
 <p>${bt('desligado', 'Desligar')} ${bt('teste', 'Modo teste (so previa)')} ${bt('ligado', 'Ligar para todos', '')}</p>
+${(() => { const v = a.validacao; return v ? `<p><b>Ultima validacao no Google</b> (${esc(v.quando)}):</p><table>${v.res.map((x) => `<tr><td>${esc(x.nome)}</td><td>${x.mensagens.length ? '<span class="bad">' + esc(x.mensagens.join(' | ')) + '</span>' : x.http === 200 ? '<span class="ok">valido</span>' : '<span class="bad">HTTP ' + x.http + '</span>'}</td></tr>`).join('')}</table>` : ''; })()}
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="ga_validar"><button class="sec">Validar eventos do servidor no Google</button></form>
+<p class="dim">Usa o endpoint oficial de validacao (debug/mp/collect): nao registra nada no GA. Precisa do GA_API_SECRET.</p>
 <p class="dim">Ligar para todos so depois de aprovar a politica de privacidade 1.1 (ela passa a aparecer no site automaticamente). Eventos de compra e teste dependem do segredo GA_API_SECRET na Cloudflare.</p></div>`;
 }
 
@@ -262,7 +265,7 @@ async function pgChave(db, msg, mostrar) {
 }
 
 // ---------- acoes --------------------------------------------------------
-async function acao(db, f, host = '') {
+async function acao(db, f, host = '', env = {}) {
   const t = agora();
   const a = f.get('acao');
   const cid = Number(f.get('cid')) || 0;
@@ -393,6 +396,18 @@ async function acao(db, f, host = '') {
       await evento(db, 'ga_modo', null, m);
       return ir('/admin/lancamento', 'Google Analytics: ' + m + '.');
     }
+    case 'ga_validar': {
+      const a = await lerAnalytics(db);
+      if (!env.GA_API_SECRET) return ir('/admin/lancamento', 'ERRO: cadastre o segredo GA_API_SECRET na Cloudflare antes.');
+      const res = [];
+      for (const [nome, corpo] of exemplosServidor()) {
+        try { const v = await gaValidar(env, a, corpo); res.push({ nome, http: v.http, mensagens: v.mensagens }); }
+        catch (e) { res.push({ nome, http: 0, mensagens: [e.message] }); }
+      }
+      a.validacao = { quando: new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }), res };
+      await cfgSet(db, 'analytics', JSON.stringify(a));
+      return ir('/admin/lancamento', 'Validacao concluida: ' + res.filter((x) => !x.mensagens.length && x.http === 200).length + ' de ' + res.length + ' validos.');
+    }
     case 'ga_id': {
       const a = await lerAnalytics(db), id = String(f.get('id') || '').trim().toUpperCase();
       if (!/^G-[A-Z0-9]{4,20}$/.test(id)) return ir('/admin/lancamento', 'ERRO: ID invalido (formato G-XXXXXXX).');
@@ -468,7 +483,7 @@ export async function admin(req, env, url) {
   if (url.pathname === '/admin/sair') return new Response(null, { status: 303, headers: { Location: '/admin/login', 'Set-Cookie': 'p2adm=; Path=/admin; Max-Age=0' } });
   const msg = url.searchParams.get('m') || '';
   if (req.method === 'POST' && url.pathname === '/admin/acao') {
-    try { return await acao(db, await req.formData(), url.hostname); } catch (e) { return ir('/admin', 'ERRO: ' + e.message); }
+    try { return await acao(db, await req.formData(), url.hostname, env); } catch (e) { return ir('/admin', 'ERRO: ' + e.message); }
   }
   if (url.pathname === '/admin/cliente') return pgCliente(db, Number(url.searchParams.get('id')), msg);
   if (url.pathname === '/admin/versoes') return pgVersoes(db, msg);

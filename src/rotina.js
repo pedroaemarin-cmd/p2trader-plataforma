@@ -67,5 +67,10 @@ export async function rotinaDiaria(env) {
     }
   }
 
+  // identificadores do GA: apagados depois da validade do consentimento (180 dias)
+  const g = await db.prepare("UPDATE pedidos SET ga='' WHERE ga<>'' AND COALESCE(json_extract(ga,'$.t'), criado) < ?").bind(t - 180 * DIA).run();
+  if (g.meta.changes) await evento(db, 'ga_limpeza', null, `${g.meta.changes} pedido(s)`);
+  await db.prepare('DELETE FROM ga_revogados WHERE quando < ?').bind(t - 200 * DIA).run();
+
   await db.prepare('DELETE FROM logins WHERE expira<?').bind(t - DIA).run();
 }

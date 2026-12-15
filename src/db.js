@@ -85,6 +85,9 @@ const SCHEMA = [
      ip TEXT NOT NULL DEFAULT '',
      navegador TEXT NOT NULL DEFAULT '',
      resumo TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS ga_revogados (
+     cid TEXT PRIMARY KEY,
+     quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS ix_lic_cli ON licencas(cliente_id)`,
   `CREATE INDEX IF NOT EXISTS ix_ped_mp ON pedidos(mp_id)`,
   `CREATE INDEX IF NOT EXISTS ix_contas_cli ON contas(cliente_id)`,

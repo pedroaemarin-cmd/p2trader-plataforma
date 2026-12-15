@@ -2,12 +2,15 @@
 // Nunca envia dados pessoais: sem nome, e-mail, CPF/CNPJ, conta MT5, servidor da corretora, tokens ou valores de conta.
 // Modos (painel, aba Lancamento): 'desligado' (padrão), 'teste' (só no navegador com a prévia, eventos em DebugView), 'ligado'.
 // Segredo: GA_API_SECRET (Measurement Protocol), cadastrado pelo Pedro na Cloudflare.
-import { cfgGet, cfgSet, evento } from './db.js';
+import { agora, cfgGet, cfgSet, evento } from './db.js';
 import { NOME_FULL, nomesProdutos } from './email.js';
 import { lerPrecos } from './precos.js';
 
 export const GA_ID_PADRAO = 'G-NNQ3CT4RWK';
 const MP_URL = 'https://www.google-analytics.com/mp/collect';
+const MP_DEBUG_URL = 'https://www.google-analytics.com/debug/mp/collect';
+// o consentimento vale 180 dias (mesma validade do cookie p2consent); depois disso o servidor não usa mais o identificador
+export const VALIDADE_CONSENT = 180 * 86400;
 
 export async function lerAnalytics(db) {
   const s = await cfgGet(db, 'analytics');
@@ -40,7 +43,7 @@ export function contextoGA(req, cfg, previa) {
   const suf = cfg.id.slice(2);
   const s = cookie(req, '_ga_' + suf);
   const sid = (s.match(/^GS\d\.\d\.s?(\d+)/) || [])[1] || '';
-  return { cid: ga[1], sid, dbg: cfg.modo === 'teste' ? 1 : 0 };
+  return { cid: ga[1], sid, dbg: cfg.modo === 'teste' ? 1 : 0, t: agora() };
 }
 
 // itens no formato de e-commerce do GA4 (sem dados pessoais)
@@ -54,25 +57,72 @@ export function itensGA(pedido) {
     price: Number(pedido.valor), quantity: 1 }];
 }
 
-// envia um evento pelo Measurement Protocol, respeitando o consentimento guardado no pedido/teste
+function montarCorpo(ga, nome, params) {
+  const p = { ...params, engagement_time_msec: 1 };
+  if (ga.sid) p.session_id = ga.sid;
+  if (ga.dbg) p.debug_mode = 1;
+  return { client_id: ga.cid, non_personalized_ads: true, consent: { ad_user_data: 'DENIED', ad_personalization: 'DENIED' }, events: [{ name: nome, params: p }] };
+}
+
+// valida no endpoint oficial de validação do Google (não registra dados no GA). Devolve a lista de mensagens.
+export async function gaValidar(env, cfg, corpo) {
+  const url = `${env.GA_MP_DEBUG_URL || MP_DEBUG_URL}?measurement_id=${encodeURIComponent(cfg.id)}&api_secret=${encodeURIComponent(env.GA_API_SECRET || '')}`;
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+  const j = await r.json().catch(() => ({}));
+  return { http: r.status, mensagens: (j.validationMessages || []).map((m) => `${m.fieldPath || ''} ${m.validationCode || ''}: ${m.description || ''}`.trim()) };
+}
+
+// envia um evento pelo Measurement Protocol, respeitando o consentimento guardado no pedido/teste.
+// Atenção: o /mp/collect responde 2xx mesmo para eventos inválidos; HTTP ok NÃO prova que o evento foi processado.
+// Por isso o modo teste passa antes pelo endpoint de validação, e a conferência final é no DebugView/relatórios.
 export async function gaEvento(env, ga, nome, params = {}) {
   try {
     if (!ga || !ga.cid) return false;
-    const cfg = await lerAnalytics(env.DB);
+    const db = env.DB;
+    const cfg = await lerAnalytics(db);
     if (cfg.modo === 'desligado') return false;
-    if (!env.GA_API_SECRET) { await evento(env.DB, 'ga_sem_segredo', null, nome); return false; }
-    const p = { ...params, engagement_time_msec: 1 };
-    if (ga.sid) p.session_id = ga.sid;
-    if (ga.dbg) p.debug_mode = 1;
-    const corpo = { client_id: ga.cid, non_personalized_ads: true, consent: { ad_user_data: 'DENIED', ad_personalization: 'DENIED' }, events: [{ name: nome, params: p }] };
+    // consentimento vencido ou revogado depois da compra/teste: não envia
+    if (!ga.t || agora() - ga.t > VALIDADE_CONSENT) { await evento(db, 'ga_bloqueado', null, `${nome}: consentimento vencido`); return false; }
+    if (await db.prepare('SELECT 1 FROM ga_revogados WHERE cid=?').bind(ga.cid).first()) { await evento(db, 'ga_bloqueado', null, `${nome}: consentimento revogado`); return false; }
+    if (!env.GA_API_SECRET) { await evento(db, 'ga_sem_segredo', null, nome); return false; }
+    const corpo = montarCorpo(ga, nome, params);
+    if (cfg.modo === 'teste') {
+      const v = await gaValidar(env, cfg, corpo);
+      if (v.mensagens.length) { await evento(db, 'ga_invalido', null, `${nome}: ${v.mensagens.join(' | ')}`.slice(0, 500)); return false; }
+      await evento(db, 'ga_validado', null, nome);
+    }
     const url = `${env.GA_MP_URL || MP_URL}?measurement_id=${encodeURIComponent(cfg.id)}&api_secret=${encodeURIComponent(env.GA_API_SECRET)}`;
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
-    if (!r.ok && r.status !== 204) await evento(env.DB, 'ga_erro', null, `${nome}: HTTP ${r.status}`);
+    if (r.status < 200 || r.status > 299) await evento(db, 'ga_erro', null, `${nome}: HTTP ${r.status}`);
+    else await evento(db, 'ga_enviado', null, `${nome} (enviado; confirmar no DebugView/relatórios)`);
     return true;
   } catch (e) {
     await evento(env.DB, 'ga_erro', null, `${nome}: ${e.message}`);
     return false;
   }
+}
+
+// exemplos de cada evento do servidor, para o botão "Validar eventos no Google" do painel
+export function exemplosServidor() {
+  const ga = { cid: '1234567890.1797340000', sid: '1797340000', dbg: 1 };
+  const item = [{ item_id: 'FULL', item_name: 'P2 Trader Center Full', item_category: 'full', item_variant: 'mensal', price: 99.9, quantity: 1 }];
+  return [
+    ['trial_start', montarCorpo(ga, 'trial_start', { trial_days: 15, items: [{ item_id: 'TESTE', item_name: 'Teste grátis', item_category: 'teste', quantity: 1 }] })],
+    ['purchase', montarCorpo(ga, 'purchase', { transaction_id: 'P0-VALIDACAO', value: 99.9, currency: 'BRL', payment_type: 'pagamento_unico', items: item })],
+    ['refund', montarCorpo(ga, 'refund', { transaction_id: 'P0-VALIDACAO', value: 99.9, currency: 'BRL', items: item })],
+    ['subscription_renewal', montarCorpo(ga, 'subscription_renewal', { transaction_id: 'P0-1', currency: 'BRL', subscription_value: 99.9, items: item })],
+    ['subscription_cancel', montarCorpo(ga, 'subscription_cancel', { transaction_id: 'P0-VALIDACAO', items: item })],
+  ];
+}
+
+// revogação vinda do navegador: guarda o client_id revogado e apaga o vínculo dos pedidos
+export async function revogarGA(db, req) {
+  const m = (req.headers.get('Cookie') || '').match(/(?:^|;\s*)_ga=GA\d\.\d\.(\d+\.\d+)/);
+  if (!m) return false;
+  await db.prepare('INSERT INTO ga_revogados(cid,quando) VALUES(?,?) ON CONFLICT(cid) DO UPDATE SET quando=excluded.quando').bind(m[1], agora()).run();
+  const r = await db.prepare("UPDATE pedidos SET ga='' WHERE ga LIKE ?").bind(`%"cid":"${m[1]}"%`).run();
+  await evento(db, 'ga_revogado', null, `${r.meta.changes} pedido(s) desvinculado(s)`);
+  return true;
 }
 
 export const lerGA = (pedido) => { try { return pedido && pedido.ga ? JSON.parse(pedido.ga) : null; } catch { return null; } };

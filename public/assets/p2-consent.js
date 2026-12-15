@@ -23,18 +23,47 @@
     nomes.forEach(function (n) { doms.forEach(function (d) { document.cookie = n + '=; Path=/; Max-Age=0' + (d ? '; Domain=' + d : ''); }); });
   }
 
-  // ---------- URL sem dados pessoais: só caminho + utm_* -----------------------------------
+  // ---------- URL sem dados pessoais: só caminho + utm_* com valores seguros ------------------
+  // Valor suspeito (e-mail, sequência longa de números como CPF/CNPJ/telefone/conta, token, palavras sensíveis) é descartado.
+  function valorSeguro(v) {
+    if (!v) return '';
+    var t = String(v);
+    try { t = decodeURIComponent(t); } catch (e) {}
+    if (t.length > 100) return '';
+    if (/@|%40/.test(t)) return '';                                  // e-mail
+    if (/\d[\d.\-\/\s]{6,}\d/.test(t)) return '';                    // 8+ dígitos (CPF, CNPJ, telefone, conta)
+    if (/[A-Za-z0-9_\-]{24,}/.test(t)) return '';                     // token/hash longo
+    if (/(cpf|cnpj|e-?mail|senha|password|token|login|conta|telefone|whats)/i.test(t)) return '';
+    if (!/^[\p{L}\p{N}\s\-.+:|()&_]+$/u.test(t)) return '';                       // só caracteres comuns de campanha
+    return t;
+  }
   function limparURL(u) {
     try {
       var x = new URL(u, location.href), q = new URLSearchParams();
-      x.searchParams.forEach(function (v, k) { if (/^utm_(source|medium|campaign|term|content|id)$/.test(k)) q.set(k, v.slice(0, 100)); });
+      x.searchParams.forEach(function (v, k) { if (/^utm_(source|medium|campaign|term|content|id)$/.test(k)) { var s = valorSeguro(v); if (s) q.set(k, s); } });
       var s = q.toString();
       return x.origin + x.pathname + (s ? '?' + s : '');
     } catch (e) { return location.origin + location.pathname; }
   }
+  // referência: do próprio site, caminho limpo; de outro site, só o domínio (o caminho de terceiros pode ter dados pessoais)
   function limparReferrer() {
     if (!document.referrer) return '';
-    try { var r = new URL(document.referrer); return r.origin + r.pathname; } catch (e) { return ''; }
+    try {
+      var r = new URL(document.referrer);
+      return r.origin === location.origin ? limparURL(document.referrer) : r.origin + '/';
+    } catch (e) { return ''; }
+  }
+  function tituloSeguro() {
+    var t = document.title || '';
+    return valorSeguro(t.replace(/[|·–—]/g, '-')) ? t : 'P2 Trader Center';
+  }
+  // segunda camada: qualquer texto enviado nos eventos passa pela mesma checagem
+  function limparItens(itens) {
+    return (itens || []).map(function (i) {
+      var o = {};
+      Object.keys(i).forEach(function (k) { var v = i[k]; o[k] = typeof v === 'string' ? (valorSeguro(v) || '-') : v; });
+      return o;
+    });
   }
 
   // ---------- GA4 ---------------------------------------------------------------------------
@@ -46,7 +75,7 @@
     iniciado = true;
     gtag('consent', 'default', { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
     gtag('js', new Date());
-    var cfg = { page_location: limparURL(location.href), page_referrer: limparReferrer(), allow_google_signals: false, allow_ad_personalization_signals: false, send_page_view: true };
+    var cfg = { page_location: limparURL(location.href), page_referrer: limparReferrer(), page_title: tituloSeguro(), allow_google_signals: false, allow_ad_personalization_signals: false, send_page_view: true };
     if (DEBUG) cfg.debug_mode = true;
     gtag('config', GA, cfg);
     var s = document.createElement('script');
@@ -55,7 +84,7 @@
     document.head.appendChild(s);
     eventosDaPagina();
   }
-  function ev(nome, params) { if (iniciado) gtag('event', nome, params || {}); }
+  function ev(nome, params) { if (!iniciado) return; params = params || {}; if (params.items) params.items = limparItens(params.items); gtag('event', nome, params); }
 
   var PRODUTOS = {
     '/boleta-gradiente-mt5': ['BOLETA', 'P2 Boleta Gradiente'], '/super-dom-mt5': ['SUPERDOM', 'P2 Super DOM'], '/guardiao-mt5': ['GUARDIAO', 'P2 Guardião'],
@@ -131,6 +160,11 @@
     var b = d.querySelector('button[data-a="pref"]');
     b.textContent = 'Salvar preferências';
   }
+  function avisarServidor() {
+    // o servidor guarda o identificador revogado e não usa mais o consentimento antigo (pedidos em aberto, reembolsos, renovações)
+    if (!/(?:^|;\s*)_ga=/.test(document.cookie)) return Promise.resolve();
+    try { return fetch('/v1/consentimento', { method: 'POST', credentials: 'same-origin', keepalive: true }).catch(function () {}); } catch (e) { return Promise.resolve(); }
+  }
   function decidir(aceito) {
     var antes = lerConsent().indexOf(VER + ':a') === 0;
     gravarConsent(aceito);
@@ -138,11 +172,10 @@
     if (d) d.remove();
     if (aceito) iniciarGA();
     else if (antes || iniciado) {
-      // revogação: para de coletar, apaga os cookies do GA e recarrega sem o script
+      // revogação: para de coletar, avisa o servidor, apaga os cookies do GA e recarrega sem o script
       gtag('consent', 'update', { analytics_storage: 'denied' });
-      apagarCookiesGA();
-      location.reload();
-    } else apagarCookiesGA();
+      avisarServidor().then(function () { apagarCookiesGA(); location.reload(); });
+    } else avisarServidor().then(apagarCookiesGA);
   }
 
   function linkRodape() {
