@@ -1,0 +1,19 @@
+name = "p2trader-api"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# api.p2trader.com.br aponta para este Worker (a Cloudflare cria o DNS sozinha no deploy)
+routes = [
+  { pattern = "api.p2trader.com.br", custom_domain = true }
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "p2trader"
+database_id = "COLE_AQUI_O_ID_DO_BANCO"
+
+[observability]
+enabled = true
+
+# Segredos (colocados pelo Pedro no painel da Cloudflare, nunca no codigo):
+#   ADMIN_SENHA  -> senha do painel /admin

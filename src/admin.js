@@ -1,0 +1,283 @@
+// Painel do Pedro: /admin (senha no segredo ADMIN_SENHA).
+import { agora, cfgGet, cfgSet, evento } from './db.js';
+import { chaveExiste, gerarChave, importarChave, chavePublica, sementeBackup, hex } from './chave.js';
+import { PRODUTOS, CODIGOS } from './passe.js';
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const data = (t) => (t ? new Date(t * 1000).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '-');
+const dia = (t) => (t ? new Date(t * 1000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '-');
+
+// ---------- sessao -------------------------------------------------------
+async function chaveSessao(db) {
+  let k = await cfgGet(db, 'sessao_key');
+  if (!k) { k = hex(crypto.getRandomValues(new Uint8Array(32))); await cfgSet(db, 'sessao_key', k); }
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(k), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+async function assinaSessao(db, exp) {
+  const k = await chaveSessao(db);
+  return exp + '.' + hex(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode('adm' + exp)));
+}
+async function sessaoOk(req, db) {
+  const m = (req.headers.get('Cookie') || '').match(/p2adm=(\d+)\.([0-9a-f]{64})/);
+  if (!m || Number(m[1]) < agora()) return false;
+  return (await assinaSessao(db, m[1])) === m[1] + '.' + m[2];
+}
+function igual(a, b) {
+  const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b);
+  if (x.length !== y.length) return false;
+  let r = 0; for (let i = 0; i < x.length; i++) r |= x[i] ^ y[i];
+  return r === 0;
+}
+const falhas = new Map();   // limite simples de tentativas por IP
+
+// ---------- html ---------------------------------------------------------
+const CSS = `
+*{box-sizing:border-box}body{margin:0;background:#0e0f13;color:#edeef2;font:14px/1.45 Segoe UI,Inter,Arial,sans-serif}
+a{color:#f5b800}header{display:flex;gap:18px;align-items:center;padding:14px 24px;border-bottom:1px solid #2a2c35;background:#121318}
+header b{color:#f5b800;font-size:16px;letter-spacing:.5px}main{max-width:1100px;margin:0 auto;padding:20px}
+.card{background:#17181f;border:1px solid #2c2e38;border-left:3px solid #f5b800;border-radius:10px;padding:16px 18px;margin:0 0 16px}
+h2{margin:0 0 12px;font-size:15px;color:#f5b800;text-transform:uppercase;letter-spacing:.4px}
+table{width:100%;border-collapse:collapse}td,th{padding:7px 8px;border-bottom:1px solid #262833;text-align:left;vertical-align:top}th{color:#8a8d98;font-weight:600;font-size:12px}
+input,select,textarea{background:#1e1f27;border:1px solid #3a3c48;color:#edeef2;border-radius:6px;padding:7px 9px;font:inherit}
+button{background:#f5b800;color:#111;border:0;border-radius:6px;padding:8px 14px;font-weight:700;cursor:pointer}
+button.sec{background:#2a2c36;color:#edeef2}button.red{background:#ef4444;color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.row label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#8a8d98}
+.chk{display:flex;flex-wrap:wrap;gap:8px 16px;margin:10px 0}.chk label{color:#edeef2;font-size:13px;flex-direction:row;align-items:center;gap:6px}
+.ok{color:#22c55e}.bad{color:#ef4444}.dim{color:#8a8d98}.mono{font-family:Consolas,monospace;word-break:break-all}
+.msg{padding:10px 14px;border-radius:8px;background:#1c2a1f;border:1px solid #22c55e;margin-bottom:16px}.msg.e{background:#2a1c1c;border-color:#ef4444}
+`;
+function pagina(titulo, corpo, msg) {
+  const aviso = msg ? `<div class="msg ${msg.startsWith('ERRO') ? 'e' : ''}">${esc(msg)}</div>` : '';
+  return new Response(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(titulo)} - P2 TRADER</title><meta name="robots" content="noindex"><style>${CSS}</style></head><body>
+<header><b>P2 TRADER</b><a href="/admin">Clientes</a><a href="/admin/versoes">Versoes</a><a href="/admin/eventos">Eventos</a><a href="/admin/chave">Chave</a><span style="flex:1"></span><a href="/admin/sair">Sair</a></header>
+<main>${aviso}${corpo}</main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+const ir = (url, msg) => new Response(null, { status: 303, headers: { Location: url + (msg ? (url.includes('?') ? '&' : '?') + 'm=' + encodeURIComponent(msg) : '') } });
+
+function caixasProdutos(sel = []) {
+  return `<div class="chk"><label><input type="checkbox" name="p" value="TUDO" ${sel.includes('TUDO') ? 'checked' : ''}> <b>SUITE COMPLETA (todos)</b></label>` +
+    PRODUTOS.map(([c, n]) => `<label><input type="checkbox" name="p" value="${c}" ${sel.includes(c) ? 'checked' : ''}> ${esc(n)}</label>`).join('') + '</div>';
+}
+function produtosDoForm(f) {
+  const p = f.getAll('p').filter((x) => x === 'TUDO' || CODIGOS.includes(x));
+  return p.includes('TUDO') ? ['TUDO'] : p;
+}
+
+// ---------- paginas ------------------------------------------------------
+async function pgClientes(db, msg, q) {
+  const busca = (q || '').trim();
+  const sql = busca
+    ? `SELECT * FROM clientes WHERE email LIKE ?1 OR nome LIKE ?1 OR id IN (SELECT cliente_id FROM contas WHERE login LIKE ?1) ORDER BY id DESC LIMIT 200`
+    : `SELECT * FROM clientes ORDER BY id DESC LIMIT 200`;
+  const st = db.prepare(sql);
+  const cli = (busca ? await st.bind('%' + busca + '%').all() : await st.all()).results;
+  const t = agora();
+  const lic = (await db.prepare('SELECT cliente_id, produtos, expira, status FROM licencas').all()).results;
+  const ativos = new Set(lic.filter((l) => l.status === 'ativa' && l.expira > t).map((l) => l.cliente_id));
+  const linhas = cli.map((c) => `<tr><td><a href="/admin/cliente?id=${c.id}">${esc(c.email)}</a></td><td>${esc(c.nome)}</td>
+    <td>${ativos.has(c.id) ? '<span class="ok">ativo</span>' : '<span class="dim">sem licenca ativa</span>'}</td><td class="dim">${dia(c.criado)}</td></tr>`).join('');
+  const chave = await chaveExiste(db);
+  return pagina('Clientes', `
+${chave ? '' : '<div class="msg e">A chave de assinatura ainda nao foi criada. Va em <a href="/admin/chave">Chave</a> antes de liberar clientes.</div>'}
+<div class="card"><h2>Liberar acesso (cliente novo ou existente)</h2>
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="novo">
+<div class="row"><label>E-mail<input name="email" type="email" required size="28"></label><label>Nome<input name="nome" size="22"></label>
+<label>Conta MT5 (numero)<input name="login" inputmode="numeric" size="14"></label><label>Servidor da corretora<input name="srv" placeholder="ClearInvestimentos-PRD" size="24"></label>
+<label>Dias<input name="dias" type="number" value="30" min="1" style="width:80px"></label></div>
+${caixasProdutos()}
+<div class="row"><label style="flex-direction:row;gap:6px;color:#edeef2"><input type="checkbox" name="so_demo" value="1"> so conta demo (teste gratis)</label>
+<label>Observacao<input name="obs" size="40" placeholder="ex.: cortesia, parceiro"></label><button>Liberar</button></div></form></div>
+<div class="card"><h2>Clientes</h2><form class="row" method="get" action="/admin"><input name="q" value="${esc(busca)}" placeholder="buscar e-mail, nome ou conta" size="32"><button class="sec">Buscar</button></form><br>
+<table><tr><th>E-mail</th><th>Nome</th><th>Situacao</th><th>Desde</th></tr>${linhas || '<tr><td colspan=4 class="dim">nenhum cliente</td></tr>'}</table></div>`, msg);
+}
+
+async function pgCliente(db, id, msg) {
+  const c = await db.prepare('SELECT * FROM clientes WHERE id=?').bind(id).first();
+  if (!c) return ir('/admin', 'ERRO: cliente nao encontrado');
+  const t = agora();
+  const contas = (await db.prepare('SELECT * FROM contas WHERE cliente_id=? ORDER BY id').bind(id).all()).results;
+  const lic = (await db.prepare('SELECT * FROM licencas WHERE cliente_id=? ORDER BY id DESC').bind(id).all()).results;
+  const ev = (await db.prepare('SELECT * FROM eventos WHERE cliente_id=? ORDER BY id DESC LIMIT 30').bind(id).all()).results;
+  const btn = (acao, extra, label, cls = 'sec') =>
+    `<form method="post" action="/admin/acao" style="display:inline"><input type="hidden" name="acao" value="${acao}"><input type="hidden" name="cid" value="${id}">${extra}<button class="${cls}">${label}</button></form>`;
+  const lc = contas.map((a) => `<tr><td class="mono">${esc(a.login)}</td><td>${esc(a.srv)}</td><td>${a.tipo === 'R' ? 'real' : 'demo'}</td>
+    <td>${a.ativa ? '<span class="ok">ativa</span>' : '<span class="bad">desativada</span>'}</td><td class="dim">${data(a.ultimo_acesso)}</td>
+    <td>${btn(a.ativa ? 'conta_off' : 'conta_on', `<input type="hidden" name="aid" value="${a.id}">`, a.ativa ? 'Desativar' : 'Reativar')}</td></tr>`).join('');
+  const ll = lic.map((l) => {
+    const st = l.status !== 'ativa' ? `<span class="bad">${esc(l.status)}</span>` : l.expira < t ? '<span class="bad">vencida</span>' : '<span class="ok">ativa</span>';
+    const h = `<input type="hidden" name="lid" value="${l.id}">`;
+    return `<tr><td>${esc(l.produtos === 'TUDO' ? 'SUITE COMPLETA' : l.produtos.replace(/,/g, ', '))}${l.so_demo ? ' <span class="dim">(so demo)</span>' : ''}</td><td>${dia(l.expira)}</td><td>${st}</td><td class="dim">${esc(l.origem)}${l.obs ? ' - ' + esc(l.obs) : ''}</td>
+    <td>${l.status === 'ativa' ? btn('lic_mais', h + '<input name="dias" type="number" value="30" style="width:60px">', '+ dias') + ' ' + btn('lic_cancelar', h, 'Cancelar') + ' ' + btn('lic_reembolso', h, 'Reembolsada', 'red') : btn('lic_reativar', h, 'Reativar')}</td></tr>`;
+  }).join('');
+  const le = ev.map((e) => `<tr><td class="dim">${data(e.quando)}</td><td>${esc(e.tipo)}</td><td>${esc(e.detalhe)}</td></tr>`).join('');
+  return pagina(c.email, `
+<div class="card"><h2>${esc(c.email)}</h2>
+<form method="post" action="/admin/acao" class="row"><input type="hidden" name="acao" value="cli_editar"><input type="hidden" name="cid" value="${id}">
+<label>Nome<input name="nome" value="${esc(c.nome)}" size="26"></label><label>Observacao<input name="obs" value="${esc(c.obs)}" size="40"></label><button class="sec">Salvar</button></form>
+<p class="dim">Cliente desde ${dia(c.criado)}</p></div>
+<div class="card"><h2>Contas MT5</h2><table><tr><th>Conta</th><th>Servidor</th><th>Tipo</th><th>Situacao</th><th>Ultimo contato</th><th></th></tr>${lc || '<tr><td colspan=6 class="dim">nenhuma conta</td></tr>'}</table><br>
+<form method="post" action="/admin/acao" class="row"><input type="hidden" name="acao" value="conta_nova"><input type="hidden" name="cid" value="${id}">
+<label>Conta MT5<input name="login" inputmode="numeric" required size="14"></label><label>Servidor da corretora<input name="srv" required size="26"></label><button>Adicionar conta</button></form></div>
+<div class="card"><h2>Licencas</h2><table><tr><th>Produtos</th><th>Vale ate</th><th>Situacao</th><th>Origem</th><th></th></tr>${ll || '<tr><td colspan=5 class="dim">nenhuma licenca</td></tr>'}</table><br>
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lic_nova"><input type="hidden" name="cid" value="${id}">
+${caixasProdutos()}<div class="row"><label>Dias<input name="dias" type="number" value="30" min="1" style="width:80px"></label>
+<label style="flex-direction:row;gap:6px;color:#edeef2"><input type="checkbox" name="so_demo" value="1"> so conta demo</label><label>Observacao<input name="obs" size="30"></label><button>Nova licenca</button></div></form></div>
+<div class="card"><h2>Historico</h2><table>${le || '<tr><td class="dim">sem eventos</td></tr>'}</table></div>`, msg);
+}
+
+async function pgVersoes(db, msg) {
+  const v = Object.fromEntries((await db.prepare('SELECT * FROM versoes').all()).results.map((r) => [r.produto, r]));
+  const linhas = PRODUTOS.map(([c, n]) => {
+    const r = v[c] || {};
+    return `<tr><td>${esc(n)}<div class="dim">${c}</div></td><td><input name="u_${c}" value="${esc(r.ultima || '')}" size="6" placeholder="1.05"></td>
+    <td><input name="m_${c}" value="${esc(r.minima || '')}" size="6"></td><td><input name="n_${c}" value="${esc(r.notas || '')}" size="44"></td></tr>`;
+  }).join('');
+  return pagina('Versoes', `<div class="card"><h2>Versoes publicadas</h2>
+<p class="dim"><b>Ultima</b>: quem tiver versao menor ve "ATUALIZACAO DISPONIVEL". <b>Minima</b>: abaixo dela o produto bloqueia ate atualizar (use so para defeito grave).</p>
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="versoes"><table><tr><th>Produto</th><th>Ultima</th><th>Minima</th><th>O que mudou</th></tr>${linhas}</table><br><button>Salvar versoes</button></form></div>`, msg);
+}
+
+async function pgEventos(db, msg) {
+  const ev = (await db.prepare('SELECT e.*, c.email FROM eventos e LEFT JOIN clientes c ON c.id=e.cliente_id ORDER BY e.id DESC LIMIT 200').all()).results;
+  const l = ev.map((e) => `<tr><td class="dim">${data(e.quando)}</td><td>${esc(e.tipo)}</td><td>${e.cliente_id ? `<a href="/admin/cliente?id=${e.cliente_id}">${esc(e.email)}</a>` : ''}</td><td>${esc(e.detalhe)}</td></tr>`).join('');
+  return pagina('Eventos', `<div class="card"><h2>Ultimos eventos</h2><table>${l || '<tr><td class="dim">nada ainda</td></tr>'}</table></div>`, msg);
+}
+
+async function pgChave(db, msg, mostrar) {
+  const pub = await chavePublica(db);
+  if (!pub) return pagina('Chave', `<div class="card"><h2>Chave de assinatura</h2>
+<p>Ainda nao existe. Ela e criada uma unica vez e assina todas as licencas. Depois de criar, mande a <b>chave publica</b> para o Claude embutir nos produtos e guarde o <b>backup</b> fora do computador.</p>
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="gerar_chave"><button>Criar chave agora</button></form>
+<details style="margin-top:16px"><summary class="dim">Restaurar de um backup</summary><form method="post" action="/admin/acao" class="row" style="margin-top:10px"><input type="hidden" name="acao" value="importar_chave"><input name="semente" size="70" class="mono" placeholder="64 caracteres do backup"><button class="sec">Restaurar</button></form></details></div>`, msg);
+  const bloco = (rot, val) => `<p>${rot}</p><div class="mono" style="background:#1e1f27;padding:10px;border-radius:6px;user-select:all">${esc(val)}</div>`;
+  let backup = `<form method="post" action="/admin/chave"><input type="hidden" name="ver" value="1"><button class="sec">Mostrar backup da chave privada</button></form>`;
+  if (mostrar) backup = bloco('<b class="bad">Backup da chave privada.</b> Guarde num gerenciador de senhas ou papel, fora do computador. Nunca mande para ninguem, nem para o Claude.', await sementeBackup(db));
+  return pagina('Chave', `<div class="card"><h2>Chave de assinatura</h2>${bloco('<b>Chave publica</b> (pode mandar para o Claude, ela vai dentro dos produtos):', pub)}<br>${backup}</div>`, msg);
+}
+
+// ---------- acoes --------------------------------------------------------
+async function acao(db, f) {
+  const t = agora();
+  const a = f.get('acao');
+  const cid = Number(f.get('cid')) || 0;
+  const dias = Math.max(1, Math.min(3660, Number(f.get('dias')) || 30));
+  switch (a) {
+    case 'gerar_chave': { await gerarChave(db); await evento(db, 'chave_criada', null, ''); return ir('/admin/chave', 'Chave criada. Copie a chave publica e mande para o Claude; guarde o backup.'); }
+    case 'importar_chave': { await importarChave(db, String(f.get('semente') || '').trim().toLowerCase()); await evento(db, 'chave_restaurada', null, ''); return ir('/admin/chave', 'Chave restaurada.'); }
+    case 'novo': {
+      const email = String(f.get('email') || '').trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return ir('/admin', 'ERRO: e-mail invalido');
+      const prods = produtosDoForm(f);
+      if (!prods.length) return ir('/admin', 'ERRO: marque pelo menos um produto');
+      await db.prepare('INSERT INTO clientes(email,nome,criado) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET nome=CASE WHEN excluded.nome<>\'\' THEN excluded.nome ELSE clientes.nome END')
+        .bind(email, String(f.get('nome') || '').trim(), t).run();
+      const c = await db.prepare('SELECT id FROM clientes WHERE email=?').bind(email).first();
+      await db.prepare('INSERT INTO licencas(cliente_id,produtos,expira,so_demo,origem,obs,criado,atualizado) VALUES(?,?,?,?,?,?,?,?)')
+        .bind(c.id, prods.join(','), t + dias * 86400, f.get('so_demo') ? 1 : 0, 'manual', String(f.get('obs') || ''), t, t).run();
+      await evento(db, 'licenca_manual', c.id, `${prods.join(',')} por ${dias} dias`);
+      const login = String(f.get('login') || '').trim(), srv = String(f.get('srv') || '').trim();
+      if (login) {
+        if (!/^\d{1,20}$/.test(login) || !srv) return ir('/admin/cliente?id=' + c.id, 'ERRO: licenca criada, mas a conta MT5 ou o servidor estao invalidos');
+        await novaConta(db, c.id, login, srv);
+      }
+      return ir('/admin/cliente?id=' + c.id, 'Acesso liberado.');
+    }
+    case 'cli_editar':
+      await db.prepare('UPDATE clientes SET nome=?, obs=? WHERE id=?').bind(String(f.get('nome') || ''), String(f.get('obs') || ''), cid).run();
+      return ir('/admin/cliente?id=' + cid, 'Salvo.');
+    case 'conta_nova': {
+      const login = String(f.get('login') || '').trim(), srv = String(f.get('srv') || '').trim();
+      if (!/^\d{1,20}$/.test(login) || !srv) return ir('/admin/cliente?id=' + cid, 'ERRO: conta ou servidor invalidos');
+      const r = await novaConta(db, cid, login, srv);
+      return ir('/admin/cliente?id=' + cid, r);
+    }
+    case 'conta_off': case 'conta_on':
+      await db.prepare('UPDATE contas SET ativa=? WHERE id=? AND cliente_id=?').bind(a === 'conta_on' ? 1 : 0, Number(f.get('aid')), cid).run();
+      await evento(db, a, cid, 'conta ' + f.get('aid'));
+      return ir('/admin/cliente?id=' + cid, 'Conta atualizada.');
+    case 'lic_nova': {
+      const prods = produtosDoForm(f);
+      if (!prods.length) return ir('/admin/cliente?id=' + cid, 'ERRO: marque pelo menos um produto');
+      await db.prepare('INSERT INTO licencas(cliente_id,produtos,expira,so_demo,origem,obs,criado,atualizado) VALUES(?,?,?,?,?,?,?,?)')
+        .bind(cid, prods.join(','), t + dias * 86400, f.get('so_demo') ? 1 : 0, 'manual', String(f.get('obs') || ''), t, t).run();
+      await evento(db, 'licenca_manual', cid, `${prods.join(',')} por ${dias} dias`);
+      return ir('/admin/cliente?id=' + cid, 'Licenca criada.');
+    }
+    case 'lic_mais': {
+      const l = await db.prepare('SELECT expira FROM licencas WHERE id=? AND cliente_id=?').bind(Number(f.get('lid')), cid).first();
+      if (!l) break;
+      await db.prepare('UPDATE licencas SET expira=?, atualizado=? WHERE id=?').bind(Math.max(l.expira, t) + dias * 86400, t, Number(f.get('lid'))).run();
+      await evento(db, 'licenca_estendida', cid, `+${dias} dias`);
+      return ir('/admin/cliente?id=' + cid, `Licenca estendida em ${dias} dias.`);
+    }
+    case 'lic_cancelar': case 'lic_reembolso': case 'lic_reativar': {
+      const st = a === 'lic_cancelar' ? 'cancelada' : a === 'lic_reembolso' ? 'reembolsada' : 'ativa';
+      await db.prepare('UPDATE licencas SET status=?, atualizado=? WHERE id=? AND cliente_id=?').bind(st, t, Number(f.get('lid')), cid).run();
+      await evento(db, 'licenca_' + st, cid, 'licenca ' + f.get('lid'));
+      return ir('/admin/cliente?id=' + cid, 'Licenca ' + st + '. Os produtos do cliente param em ate 5 minutos.');
+    }
+    case 'versoes': {
+      const ok = (v) => v === '' || /^\d{1,2}\.\d{2}$/.test(v);
+      const st = [];
+      for (const c of CODIGOS) {
+        const u = String(f.get('u_' + c) || '').trim(), m = String(f.get('m_' + c) || '').trim(), n = String(f.get('n_' + c) || '').trim();
+        if (!ok(u) || !ok(m)) return ir('/admin/versoes', `ERRO: versao de ${c} deve ser no formato 1.05`);
+        if (!u && !m) { st.push(db.prepare('DELETE FROM versoes WHERE produto=?').bind(c)); continue; }
+        st.push(db.prepare('INSERT INTO versoes(produto,ultima,minima,notas,atualizado) VALUES(?,?,?,?,?) ON CONFLICT(produto) DO UPDATE SET ultima=excluded.ultima, minima=excluded.minima, notas=excluded.notas, atualizado=excluded.atualizado').bind(c, u, m, n, t));
+      }
+      await db.batch(st);
+      await evento(db, 'versoes', null, 'versoes atualizadas');
+      return ir('/admin/versoes', 'Versoes salvas. Os clientes veem o aviso em ate 5 minutos.');
+    }
+  }
+  return ir('/admin', 'ERRO: acao desconhecida');
+}
+
+async function novaConta(db, cid, login, srv) {
+  const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
+  if (ja && ja.cliente_id !== cid) return 'ERRO: essa conta MT5 ja esta cadastrada em outro cliente';
+  if (ja) return 'Essa conta ja estava cadastrada.';
+  await db.prepare('INSERT INTO contas(cliente_id,login,srv,criado) VALUES(?,?,?,?)').bind(cid, login, srv, agora()).run();
+  await evento(db, 'conta_cadastrada', cid, `${login} @ ${srv}`);
+  return 'Conta cadastrada.';
+}
+
+// ---------- roteador do /admin --------------------------------------------
+export async function admin(req, env, url) {
+  const db = env.DB;
+  const ip = req.headers.get('CF-Connecting-IP') || '';
+  if (url.pathname === '/admin/login') {
+    if (req.method === 'POST') {
+      const f = falhas.get(ip) || { n: 0, t: 0 };
+      if (f.n >= 5 && agora() - f.t < 900) return pagLogin('Muitas tentativas. Espere 15 minutos.');
+      const senha = String((await req.formData()).get('senha') || '');
+      if (!env.ADMIN_SENHA || env.ADMIN_SENHA.length < 10) return pagLogin('Configure o segredo ADMIN_SENHA (minimo 10 caracteres) na Cloudflare.');
+      if (!igual(senha, env.ADMIN_SENHA)) { falhas.set(ip, { n: f.n + 1, t: agora() }); return pagLogin('Senha incorreta.'); }
+      falhas.delete(ip);
+      const exp = agora() + 12 * 3600;
+      const ck = await assinaSessao(db, exp);
+      await evento(db, 'login_admin', null, ip);
+      return new Response(null, { status: 303, headers: { Location: '/admin', 'Set-Cookie': `p2adm=${ck}; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=43200` } });
+    }
+    return pagLogin('');
+  }
+  if (!(await sessaoOk(req, db))) return new Response(null, { status: 303, headers: { Location: '/admin/login' } });
+  if (url.pathname === '/admin/sair') return new Response(null, { status: 303, headers: { Location: '/admin/login', 'Set-Cookie': 'p2adm=; Path=/admin; Max-Age=0' } });
+  const msg = url.searchParams.get('m') || '';
+  if (req.method === 'POST' && url.pathname === '/admin/acao') {
+    try { return await acao(db, await req.formData()); } catch (e) { return ir('/admin', 'ERRO: ' + e.message); }
+  }
+  if (url.pathname === '/admin/cliente') return pgCliente(db, Number(url.searchParams.get('id')), msg);
+  if (url.pathname === '/admin/versoes') return pgVersoes(db, msg);
+  if (url.pathname === '/admin/eventos') return pgEventos(db, msg);
+  if (url.pathname === '/admin/chave') return pgChave(db, msg, req.method === 'POST');
+  return pgClientes(db, msg, url.searchParams.get('q'));
+}
+
+function pagLogin(erro) {
+  return new Response(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>P2 TRADER - painel</title><style>${CSS}
+form{max-width:340px;margin:12vh auto}</style></head><body><form method="post" action="/admin/login" class="card"><h2>Painel P2 TRADER</h2>
+${erro ? `<p class="bad">${esc(erro)}</p>` : ''}<input type="password" name="senha" placeholder="Senha" autofocus style="width:100%"><br><br><button style="width:100%">Entrar</button></form></body></html>`,
+    { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
