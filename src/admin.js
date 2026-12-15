@@ -3,6 +3,7 @@ import { agora, cfgGet, cfgSet, evento } from './db.js';
 import { chaveExiste, gerarChave, importarChave, chavePublica, sementeBackup, hex } from './chave.js';
 import { PRODUTOS, CODIGOS } from './passe.js';
 import { lerPrecos, salvarPrecos } from './precos.js';
+import { lancamento, salvarLancamento, cookiePrevia, CAMPOS_LEGAIS, lerLegal } from './site.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const data = (t) => (t ? new Date(t * 1000).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '-');
@@ -51,7 +52,7 @@ function pagina(titulo, corpo, msg) {
   const aviso = msg ? `<div class="msg ${msg.startsWith('ERRO') ? 'e' : ''}">${esc(msg)}</div>` : '';
   return new Response(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(titulo)} - P2 TRADER</title><meta name="robots" content="noindex"><style>${CSS}</style></head><body>
-<header><b>P2 TRADER</b><a href="/admin">Clientes</a><a href="/admin/pedidos">Pedidos</a><a href="/admin/precos">Precos</a><a href="/admin/arquivos">Arquivos</a><a href="/admin/versoes">Versoes</a><a href="/admin/eventos">Eventos</a><a href="/admin/chave">Chave</a><span style="flex:1"></span><a href="/admin/sair">Sair</a></header>
+<header><b>P2 TRADER</b><a href="/admin">Clientes</a><a href="/admin/pedidos">Pedidos</a><a href="/admin/precos">Precos</a><a href="/admin/arquivos">Arquivos</a><a href="/admin/lancamento">Lancamento</a><a href="/admin/versoes">Versoes</a><a href="/admin/eventos">Eventos</a><a href="/admin/chave">Chave</a><span style="flex:1"></span><a href="/admin/sair">Sair</a></header>
 <main>${aviso}${corpo}</main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 const ir = (url, msg) => new Response(null, { status: 303, headers: { Location: url + (msg ? (url.includes('?') ? '&' : '?') + 'm=' + encodeURIComponent(msg) : '') } });
@@ -194,6 +195,26 @@ async function pgArquivos(db, msg) {
 <div class="card"><h2>Publicados</h2><table><tr><th>Caminho no zip</th><th>Produto</th><th>Versao</th><th>Tamanho</th><th>Atualizado</th><th></th></tr>${l || '<tr><td colspan=6 class="dim">nenhum arquivo</td></tr>'}</table></div>`, msg);
 }
 
+async function pgLancamento(db, msg) {
+  const l = await lancamento(db);
+  const lg = await lerLegal(db);
+  const faltam = CAMPOS_LEGAIS.filter(([k]) => k !== 'atendimento' && !lg[k]).map(([, n]) => n.split(' (')[0]);
+  const st = (on, a, b) => (on ? `<b class="ok">${a}</b>` : `<b class="bad">${b}</b>`);
+  return pagina('Lancamento', `<div class="card"><h2>Lancamento do site</h2>
+<table><tr><td>Site publico (p2trader.com.br)</td><td>${st(l.site, 'ABERTO', 'FECHADO - visitantes veem "em breve"')}</td>
+<td><form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lanc"><input type="hidden" name="campo" value="site"><button class="${l.site ? 'red' : ''}">${l.site ? 'Fechar site' : 'Abrir site'}</button></form></td></tr>
+<tr><td>Vendas e teste gratis</td><td>${st(l.vendas, 'ABERTAS', 'FECHADAS - sem cobranca')}</td>
+<td><form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lanc"><input type="hidden" name="campo" value="vendas"><button class="${l.vendas ? 'red' : ''}">${l.vendas ? 'Fechar vendas' : 'Abrir vendas'}</button></form></td></tr></table>
+<p class="dim">A area do cliente, o painel e as licencas do MT5 funcionam sempre, aberto ou fechado.</p></div>
+<div class="card"><h2>Dados legais (aparecem nos termos de uso e na privacidade)</h2>
+<p class="dim">Obrigatorios para vender pela internet (Decreto 7.962/2013): nome, CPF ou CNPJ, endereco e contato.</p>
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="legal">${CAMPOS_LEGAIS.map(([k, n]) => `<div class="row" style="margin:6px 0"><label style="flex:1">${n}<input name="${k}" value="${esc(lg[k] || '')}" style="width:100%"></label></div>`).join('')}
+<button>Salvar dados legais</button> <a href="https://p2trader.com.br/termos" target="_blank" style="margin-left:12px">ver termos</a></form>
+${faltam.length ? `<p class="bad">Faltam: ${faltam.join(', ')}. Preencha antes de abrir o site.</p>` : ''}</div>
+<div class="card"><h2>Previa (so neste navegador)</h2><p>Libera o site completo e a compra so para voce, por 14 dias, mesmo com tudo fechado. Use para testar antes do lancamento.</p>
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="previa"><button>Ativar previa neste navegador</button></form></div>`, msg);
+}
+
 async function pgEventos(db, msg) {
   const ev = (await db.prepare('SELECT e.*, c.email FROM eventos e LEFT JOIN clientes c ON c.id=e.cliente_id ORDER BY e.id DESC LIMIT 200').all()).results;
   const l = ev.map((e) => `<tr><td class="dim">${data(e.quando)}</td><td>${esc(e.tipo)}</td><td>${e.cliente_id ? `<a href="/admin/cliente?id=${e.cliente_id}">${esc(e.email)}</a>` : ''}</td><td>${esc(e.detalhe)}</td></tr>`).join('');
@@ -213,7 +234,7 @@ async function pgChave(db, msg, mostrar) {
 }
 
 // ---------- acoes --------------------------------------------------------
-async function acao(db, f) {
+async function acao(db, f, host = '') {
   const t = agora();
   const a = f.get('acao');
   const cid = Number(f.get('cid')) || 0;
@@ -307,6 +328,25 @@ async function acao(db, f) {
       await db.prepare('DELETE FROM arquivos WHERE caminho=?').bind(String(f.get('caminho') || '')).run();
       await evento(db, 'arquivo_removido', null, String(f.get('caminho') || ''));
       return ir('/admin/arquivos', 'Arquivo removido.');
+    case 'lanc': {
+      const l = await lancamento(db);
+      const c = f.get('campo') === 'vendas' ? 'vendas' : 'site';
+      l[c] = !l[c];
+      await salvarLancamento(db, l);
+      await evento(db, 'lancamento', null, `${c} ${l[c] ? 'aberto' : 'fechado'}`);
+      return ir('/admin/lancamento', `${c === 'site' ? 'Site' : 'Vendas'} ${l[c] ? 'aberto(as)' : 'fechado(as)'}.`);
+    }
+    case 'legal': {
+      const lg = {};
+      for (const [k] of CAMPOS_LEGAIS) lg[k] = String(f.get(k) || '').trim().slice(0, 200);
+      await cfgSet(db, 'legal', JSON.stringify(lg));
+      await evento(db, 'dados_legais', null, 'atualizados');
+      return ir('/admin/lancamento', 'Dados legais salvos.');
+    }
+    case 'previa': {
+      const r = ir('/admin/lancamento', 'Previa ativada neste navegador por 14 dias. Abra https://p2trader.com.br');
+      return new Response(null, { status: 303, headers: { Location: r.headers.get('Location'), 'Set-Cookie': await cookiePrevia(db, host) } });
+    }
     case 'versoes': {
       const ok = (v) => v === '' || /^\d{1,2}\.\d{2}$/.test(v);
       const st = [];
@@ -356,7 +396,7 @@ export async function admin(req, env, url) {
   if (url.pathname === '/admin/sair') return new Response(null, { status: 303, headers: { Location: '/admin/login', 'Set-Cookie': 'p2adm=; Path=/admin; Max-Age=0' } });
   const msg = url.searchParams.get('m') || '';
   if (req.method === 'POST' && url.pathname === '/admin/acao') {
-    try { return await acao(db, await req.formData()); } catch (e) { return ir('/admin', 'ERRO: ' + e.message); }
+    try { return await acao(db, await req.formData(), url.hostname); } catch (e) { return ir('/admin', 'ERRO: ' + e.message); }
   }
   if (url.pathname === '/admin/cliente') return pgCliente(db, Number(url.searchParams.get('id')), msg);
   if (url.pathname === '/admin/versoes') return pgVersoes(db, msg);
@@ -364,6 +404,7 @@ export async function admin(req, env, url) {
   if (url.pathname === '/admin/pedidos') return pgPedidos(db, msg);
   if (url.pathname === '/admin/precos') return pgPrecos(db, msg);
   if (url.pathname === '/admin/arquivos') return pgArquivos(db, msg);
+  if (url.pathname === '/admin/lancamento') return pgLancamento(db, msg);
   if (url.pathname === '/admin/chave') return pgChave(db, msg, req.method === 'POST');
   return pgClientes(db, msg, url.searchParams.get('q'), url.searchParams.get('todos'));
 }

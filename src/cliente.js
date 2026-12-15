@@ -12,27 +12,11 @@ const dia = (t) => (t ? new Date(t * 1000).toLocaleDateString('pt-BR', { timeZon
 const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 const sha = async (s) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
 
-export const CSS_SITE = `*{box-sizing:border-box}body{margin:0;background:#0e0f13;color:#edeef2;font:15px/1.55 'Segoe UI',Inter,Arial,sans-serif}
-a{color:#f5b800}header.top{display:flex;align-items:center;gap:22px;padding:14px 22px;border-bottom:1px solid #22242c;background:#111217}
-header.top .marca{color:#f5b800;font-weight:800;letter-spacing:.6px;font-size:17px;text-decoration:none}header.top nav{display:flex;gap:18px;flex:1}header.top nav a{color:#c9cbd3;text-decoration:none}
-main{max-width:880px;margin:0 auto;padding:26px 18px 60px}h1{font-size:24px;margin:6px 0 4px}h2{color:#f5b800;font-size:14px;text-transform:uppercase;letter-spacing:.5px;margin:0 0 12px}
-.card{background:#17181f;border:1px solid #2c2e38;border-left:3px solid #f5b800;border-radius:10px;padding:18px 20px;margin:16px 0}
-table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid #262833;text-align:left;vertical-align:middle}th{color:#8a8d98;font-weight:600;font-size:12px}
-input,select{background:#1e1f27;border:1px solid #3a3c48;color:#edeef2;border-radius:6px;padding:9px 10px;font:inherit}
-.btn,button{background:#f5b800;color:#111;border:0;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;font:inherit;font-weight:700}
-button.sec,.btn.sec{background:#2a2c36;color:#edeef2}button.red{background:#ef4444;color:#fff}
-.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.row label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#8a8d98}
-.ok{color:#22c55e}.bad{color:#ef4444}.dim{color:#8a8d98}.msg{padding:11px 14px;border-radius:8px;background:#1c2a1f;border:1px solid #22c55e;margin:12px 0}.msg.e{background:#2a1c1c;border-color:#ef4444}
-footer{color:#5a5d68;font-size:12px;text-align:center;padding:30px}`;
-
-export function paginaSite(titulo, corpo, msg, logado) {
+// devolve só o conteúdo; o index.js coloca dentro da moldura do site (cabeçalho, rodapé e CSS aprovados)
+export function paginaSite(titulo, corpo, msg) {
   const aviso = msg ? `<div class="msg ${/^(Erro|Não|Nao)/.test(msg) ? 'e' : ''}">${esc(msg)}</div>` : '';
-  return new Response(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(titulo)} - P2 TRADER</title><style>${CSS_SITE}</style></head><body>
-<header class="top"><a class="marca" href="/">P2 TRADER</a><nav><a href="/#produtos">Produtos</a><a href="/precos">Preços</a><a href="/manuais">Manuais</a></nav>
-${logado ? '<a href="/conta">Minha conta</a> <a href="/conta/sair" class="dim">Sair</a>' : '<a href="/conta">Área do cliente</a>'}</header>
-<main>${aviso}${corpo}</main><footer>P2 TRADER · <a href="/termos">Termos de uso</a> · <a href="/privacidade">Privacidade</a></footer></body></html>`,
-    { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+  return new Response(`<section class="section" style="padding-top:10px"><div class="wrap p2app">${aviso}${corpo}</div></section>`,
+    { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-P2-Moldura': encodeURIComponent(titulo) } });
 }
 const ir = (url, msg) => new Response(null, { status: 303, headers: { Location: url + (msg ? '?m=' + encodeURIComponent(msg) : '') } });
 
@@ -88,23 +72,23 @@ async function painel(db, c, msg) {
   }).join('');
 
   const baixar = produtos.size
-    ? `<a class="btn" href="/conta/baixar">Baixar meus produtos (.zip)</a>
+    ? `<a class="bt" href="/conta/baixar">Baixar meus produtos (.zip)</a>
 <ol class="dim" style="margin-top:14px"><li>No MT5, abra <b>Arquivo &gt; Abrir pasta de dados</b> e extraia o zip dentro dessa pasta (ele já tem as pastas MQL5 certas).</li>
 <li>Em <b>Ferramentas &gt; Opções &gt; Expert Advisors</b>, marque "Permitir WebRequest para as URLs listadas" e adicione <b>https://api.p2trader.com.br</b>.</li>
 <li>Reinicie o MT5. No Navegador, em <b>Serviços</b>, clique com o botão direito em <b>P2_Licenca</b> e escolha <b>Iniciar</b>.</li>
 <li>Coloque os produtos no gráfico. Versão nova? O painel avisa e é só baixar o zip de novo.</li></ol>`
     : '<p class="dim">Você não tem produtos ativos no momento.</p>';
 
-  return paginaSite('Minha conta', `<h1>Olá, ${esc(c.nome.split(' ')[0] || c.email)}</h1><p class="dim">${esc(c.email)}</p>
-<div class="card"><h2>Minhas licenças</h2><table><tr><th>Produtos</th><th>Vale até</th><th>Situação</th></tr>${ll || '<tr><td colspan=3 class="dim">nenhuma licença</td></tr>'}</table>
-<p style="margin-top:14px"><a class="btn sec" href="/precos">${ativas.length ? 'Renovar ou adicionar produtos' : 'Assinar'}</a></p></div>
-<div class="card"><h2>Downloads</h2>${baixar}</div>
-<div class="card"><h2>Contas MT5 liberadas</h2><p class="dim">Até ${MAX_CONTAS} contas ao mesmo tempo (por exemplo, uma real e uma demo). O número e o servidor aparecem no MT5 em Arquivo &gt; Abrir uma conta.</p>
+  return paginaSite('Minha conta', `<span class="eyebrow">Área do cliente</span><h1>Olá, ${esc(c.nome.split(' ')[0] || c.email)}</h1><p class="dim">${esc(c.email)}</p>
+<div class="bx"><h2>Minhas licenças</h2><table><tr><th>Produtos</th><th>Vale até</th><th>Situação</th></tr>${ll || '<tr><td colspan=3 class="dim">nenhuma licença</td></tr>'}</table>
+<p style="margin-top:14px"><a class="bt sec" href="/precos">${ativas.length ? 'Renovar ou adicionar produtos' : 'Assinar'}</a></p></div>
+<div class="bx"><h2>Downloads</h2>${baixar}</div>
+<div class="bx"><h2>Contas MT5 liberadas</h2><p class="dim">Até ${MAX_CONTAS} contas ao mesmo tempo (por exemplo, uma real e uma demo). O número e o servidor aparecem no MT5 em Arquivo &gt; Abrir uma conta.</p>
 <table>${lc || '<tr><td class="dim">nenhuma conta cadastrada</td></tr>'}</table>
 ${contas.length < MAX_CONTAS ? `<form method="post" action="/conta/acao" class="row" style="margin-top:14px"><input type="hidden" name="acao" value="conta_add">
 <label>Número da conta<input name="login" inputmode="numeric" required size="14"></label><label>Servidor da corretora<input name="srv" required size="26" placeholder="ClearInvestimentos-PRD"></label><button>Adicionar conta</button></form>` : ''}</div>
-<div class="card"><h2>Pagamentos</h2><table><tr><th>Data</th><th>Produtos</th><th>Forma</th><th>Valor</th><th>Situação</th><th></th></tr>${lp || '<tr><td colspan=6 class="dim">nenhum pagamento</td></tr>'}</table>
-<p class="dim" style="margin-top:10px">Reembolso: até 7 dias depois da primeira compra, direto por aqui.</p></div>`, msg, true);
+<div class="bx"><h2>Pagamentos</h2><table><tr><th>Data</th><th>Produtos</th><th>Forma</th><th>Valor</th><th>Situação</th><th></th></tr>${lp || '<tr><td colspan=6 class="dim">nenhum pagamento</td></tr>'}</table>
+<p class="dim" style="margin-top:10px">Reembolso: até 7 dias depois da primeira compra, direto por aqui.</p></div>`, msg);
 }
 
 // ---------- ações ------------------------------------------------------------------
@@ -172,9 +156,9 @@ async function baixar(db, c) {
 
 // ---------- login ------------------------------------------------------------------
 function pagLogin(msg) {
-  return paginaSite('Área do cliente', `<h1>Área do cliente</h1>
-<div class="card"><h2>Entrar</h2><p class="dim">Digite o e-mail usado na compra. Enviamos um link de acesso, sem senha.</p>
-<form method="post" action="/conta/link" class="row"><input type="email" name="email" required placeholder="seu@email.com" style="flex:1;min-width:240px"><button>Receber link</button></form></div>`, msg, false);
+  return paginaSite('Área do cliente', `<span class="eyebrow">P2 Trader Center</span><h1>Área do cliente</h1>
+<div class="bx"><h2>Entrar</h2><p class="dim">Digite o e-mail usado na compra. Enviamos um link de acesso, sem senha.</p>
+<form method="post" action="/conta/link" class="row"><label style="flex:3">E-mail<input type="email" name="email" required autocomplete="email" placeholder="seu@email.com"></label><button>Receber link de acesso</button></form></div>`, msg);
 }
 
 export async function areaCliente(req, env, url) {

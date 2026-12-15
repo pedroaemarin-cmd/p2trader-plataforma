@@ -1,67 +1,107 @@
-// Servidor P2 TRADER (Cloudflare Worker): licencas, pagamento, area do cliente e site.
+// Servidor P2 TRADER (Cloudflare Worker): licenças, pagamento, área do cliente e site.
 import { garantirBanco } from './db.js';
 import { montarPasse } from './passe.js';
 import { admin } from './admin.js';
 import { chaveExiste } from './chave.js';
 import { webhook, criarCheckout, criarTeste } from './mp.js';
-import { paginaInicio, paginaComprar, paginaObrigado, paginaTexto } from './loja.js';
+import { paginaObrigado } from './loja.js';
 import { areaCliente } from './cliente.js';
 import { rotinaDiaria } from './rotina.js';
+import { lancamento, emPrevia, moldura, emBreve, paginaPrecos, servirEstatico } from './site.js';
 
 const texto = (t, status = 200) => new Response(t, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
 
+const SEGURANCA = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'none'; form-action 'self' https://*.mercadopago.com.br https://*.mercadopago.com; frame-ancestors 'none'; base-uri 'self'",
+};
+
+// páginas da área do cliente e do obrigado vêm só com o conteúdo; aqui entram na moldura do site
+async function finalizar(env, r, p) {
+  const t = r.headers.get('X-P2-Moldura');
+  if (t) r = await moldura(env, decodeURIComponent(t), await r.text());
+  const out = new Response(r.body, r);
+  for (const [k, v] of Object.entries(SEGURANCA)) if (!out.headers.has(k)) out.headers.set(k, v);
+  // confirmações (onsubmit) do painel e da área do cliente
+  if (p.startsWith('/admin') || p.startsWith('/conta')) out.headers.set('Content-Security-Policy', SEGURANCA['Content-Security-Policy'].replace("script-src 'none'", "script-src 'unsafe-inline'"));
+  return out;
+}
+
+async function rotear(req, env, ctx) {
+  const url = new URL(req.url);
+  const p = url.pathname;
+  const db = env.DB;
+  await garantirBanco(db);
+  if (url.hostname === 'www.p2trader.com.br') return Response.redirect('https://p2trader.com.br' + p + url.search, 301);
+
+  // MT5 (serviço P2 Licença) - sempre disponível
+  if (p === '/v1/passe') {
+    if (req.method !== 'POST') return texto('use POST', 405);
+    if (!(await chaveExiste(db))) return texto('SERVIDOR SEM CHAVE', 503);
+    const passe = await montarPasse(env, await req.formData());
+    return passe ? texto(passe) : texto('DADOS INVALIDOS', 400);
+  }
+  if (p === '/v1/saude') return texto('ok');
+  if (p === '/v1/mp/webhook' && req.method === 'POST') return webhook(req, env, url, ctx);
+
+  // painel do dono e área do cliente - sempre disponíveis
+  if (p === '/admin' || p.startsWith('/admin/')) return admin(req, env, url);
+  if (p === '/conta' || p.startsWith('/conta/')) return areaCliente(req, env, url);
+  if (p === '/obrigado') return paginaObrigado('');
+
+  // lançamento controlado
+  const l = await lancamento(db);
+  const previa = await emPrevia(req, db);
+  const vende = l.vendas || previa;
+  const aberto = l.site || previa;
+
+  if (p === '/v1/checkout' && req.method === 'POST') {
+    const f = await req.formData();
+    if (!vende) return paginaPrecos(env, { erro: 'a contratação pelo site ainda não foi aberta.', vende: false });
+    try { return Response.redirect(await criarCheckout(env, f), 303); }
+    catch (e) { return paginaPrecos(env, { erro: e.message, form: f, vende }); }
+  }
+  if (p === '/v1/teste' && req.method === 'POST') {
+    const f = await req.formData();
+    if (!vende) return paginaPrecos(env, { erro: 'o teste grátis ainda não foi aberto.', vende: false });
+    try { const r = await criarTeste(env, f); return paginaObrigado(`Teste grátis liberado por ${r.dias} dias, só em conta demo. Enviamos o passo a passo para o seu e-mail.`); }
+    catch (e) { return paginaPrecos(env, { erro: e.message, form: f, vende }); }
+  }
+
+  if (p === '/robots.txt') {
+    if (url.hostname.startsWith('api.') || !l.site) return texto('User-agent: *\nDisallow: /\n');
+    return texto('User-agent: *\nDisallow: /admin\nDisallow: /conta\nDisallow: /v1\nSitemap: https://p2trader.com.br/sitemap.xml\n');
+  }
+  if (p === '/sitemap.xml' && l.site) {
+    const rotas = ['/', '/precos', '/boleta-gradiente-mt5', '/super-dom-mt5', '/guardiao-mt5', '/footprint-mt5', '/mapa-de-liquidez-mt5', '/absorcao-iceberg-mt5',
+      '/mapa-de-regioes-mt5', '/raio-x-do-dia-mt5', '/termometro-ibovespa-mt5', '/analista-comportamental-mt5', '/termos', '/privacidade'];
+    return new Response(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${rotas.map((r) => `<url><loc>https://p2trader.com.br${r}</loc></url>`).join('')}</urlset>`,
+      { headers: { 'Content-Type': 'application/xml' } });
+  }
+  if (url.hostname.startsWith('api.') && p === '/') return Response.redirect('https://p2trader.com.br/', 302);
+
+  // imagens e fontes sempre podem ser servidas
+  if (p.startsWith('/assets/') || p.startsWith('/fonts/')) return env.ASSETS.fetch(req);
+
+  if (!aberto) return emBreve(env);
+  if (p === '/precos' || p === '/comprar') return paginaPrecos(env, { vende });
+  const r = await servirEstatico(env, req, l.site);
+  if (r.status === 404) return moldura(env, 'Página não encontrada', '<section class="section"><div class="wrap p2app"><h1>Página não encontrada<span class="gold">.</span></h1><p><a class="gold" href="/">Voltar ao início</a></p></div></section>', '', 404);
+  return r;
+}
+
 export default {
   async fetch(req, env, ctx) {
-    const url = new URL(req.url);
-    const p = url.pathname;
     try {
-      await garantirBanco(env.DB);
-      // www -> dominio principal
-      if (url.hostname === 'www.p2trader.com.br') return Response.redirect('https://p2trader.com.br' + p + url.search, 301);
-
-      // MT5 (servico P2 Licenca)
-      if (p === '/v1/passe') {
-        if (req.method !== 'POST') return texto('use POST', 405);
-        if (!(await chaveExiste(env.DB))) return texto('SERVIDOR SEM CHAVE', 503);
-        const passe = await montarPasse(env, await req.formData());
-        return passe ? texto(passe) : texto('DADOS INVALIDOS', 400);
-      }
-      if (p === '/v1/saude') return texto('ok');
-
-      // Mercado Pago e compra
-      if (p === '/v1/mp/webhook' && req.method === 'POST') return await webhook(req, env, url, ctx);
-      if (p === '/v1/checkout' && req.method === 'POST') {
-        const f = await req.formData();
-        try { return Response.redirect(await criarCheckout(env, f), 303); }
-        catch (e) { return await paginaComprar(env, e.message, f, req); }
-      }
-      if (p === '/v1/teste' && req.method === 'POST') {
-        const f = await req.formData();
-        try { const r = await criarTeste(env, f); return paginaObrigado(`Teste grátis liberado por ${r.dias} dias, só em conta demo. Enviamos o passo a passo para o seu e-mail.`, req); }
-        catch (e) { return await paginaComprar(env, e.message, f, req); }
-      }
-
-      // painel do dono
-      if (p === '/admin' || p.startsWith('/admin/')) return await admin(req, env, url);
-
-      // area do cliente
-      if (p === '/conta' || p.startsWith('/conta/')) return await areaCliente(req, env, url);
-
-      // site
-      if (p === '/robots.txt') return texto(url.hostname.startsWith('api.') ? 'User-agent: *\nDisallow: /\n' : 'User-agent: *\nDisallow: /admin\nDisallow: /conta\nDisallow: /v1\n');
-      if (p === '/' ) return url.hostname.startsWith('api.') ? Response.redirect('https://p2trader.com.br/', 302) : paginaInicio(req);
-      if (p === '/precos' || p === '/comprar') return await paginaComprar(env, '', null, req);
-      if (p === '/obrigado') return paginaObrigado('', req);
-      if (p === '/termos') return paginaTexto('Termos de uso', req);
-      if (p === '/privacidade') return paginaTexto('Política de privacidade', req);
-      if (p === '/manuais') return paginaTexto('Manuais', req);
-      return texto('Página não encontrada', 404);
+      return await finalizar(env, await rotear(req, env, ctx), new URL(req.url).pathname);
     } catch (e) {
       console.error(e);
       return texto('ERRO INTERNO', 500);
     }
   },
-
   async scheduled(evt, env, ctx) {
     await garantirBanco(env.DB);
     ctx.waitUntil(rotinaDiaria(env));
