@@ -21,7 +21,8 @@ const SEGURANCA = {
 };
 
 // páginas da área do cliente e do obrigado vêm só com o conteúdo; aqui entram na moldura do site
-const CSP_GA = "default-src 'self'; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' https://www.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; form-action 'self' https://*.mercadopago.com.br https://*.mercadopago.com; frame-ancestors 'none'; base-uri 'self'";
+// CSP para páginas com GA4, conforme o guia oficial do Google (GA4 sem recursos de anúncios + service worker do gtag)
+const CSP_GA = "default-src 'self'; img-src 'self' data: https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' https://*.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://*.google.com; frame-src https://www.googletagmanager.com; form-action 'self' https://*.mercadopago.com.br https://*.mercadopago.com; frame-ancestors 'none'; base-uri 'self'";
 
 async function finalizar(env, req, r, p) {
   const t = r.headers.get('X-P2-Moldura');
