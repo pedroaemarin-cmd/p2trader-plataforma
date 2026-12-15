@@ -51,7 +51,7 @@ function pagina(titulo, corpo, msg) {
   const aviso = msg ? `<div class="msg ${msg.startsWith('ERRO') ? 'e' : ''}">${esc(msg)}</div>` : '';
   return new Response(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(titulo)} - P2 TRADER</title><meta name="robots" content="noindex"><style>${CSS}</style></head><body>
-<header><b>P2 TRADER</b><a href="/admin">Clientes</a><a href="/admin/pedidos">Pedidos</a><a href="/admin/precos">Precos</a><a href="/admin/versoes">Versoes</a><a href="/admin/eventos">Eventos</a><a href="/admin/chave">Chave</a><span style="flex:1"></span><a href="/admin/sair">Sair</a></header>
+<header><b>P2 TRADER</b><a href="/admin">Clientes</a><a href="/admin/pedidos">Pedidos</a><a href="/admin/precos">Precos</a><a href="/admin/arquivos">Arquivos</a><a href="/admin/versoes">Versoes</a><a href="/admin/eventos">Eventos</a><a href="/admin/chave">Chave</a><span style="flex:1"></span><a href="/admin/sair">Sair</a></header>
 <main>${aviso}${corpo}</main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 const ir = (url, msg) => new Response(null, { status: 303, headers: { Location: url + (msg ? (url.includes('?') ? '&' : '?') + 'm=' + encodeURIComponent(msg) : '') } });
@@ -66,11 +66,12 @@ function produtosDoForm(f) {
 }
 
 // ---------- paginas ------------------------------------------------------
-async function pgClientes(db, msg, q) {
+async function pgClientes(db, msg, q, todos) {
   const busca = (q || '').trim();
+  const filtro = todos || busca ? '' : 'AND id IN (SELECT cliente_id FROM licencas)';
   const sql = busca
-    ? `SELECT * FROM clientes WHERE email LIKE ?1 OR nome LIKE ?1 OR id IN (SELECT cliente_id FROM contas WHERE login LIKE ?1) ORDER BY id DESC LIMIT 200`
-    : `SELECT * FROM clientes ORDER BY id DESC LIMIT 200`;
+    ? `SELECT * FROM clientes WHERE (email LIKE ?1 OR nome LIKE ?1 OR id IN (SELECT cliente_id FROM contas WHERE login LIKE ?1)) ORDER BY id DESC LIMIT 200`
+    : `SELECT * FROM clientes WHERE 1=1 ${filtro} ORDER BY id DESC LIMIT 200`;
   const st = db.prepare(sql);
   const cli = (busca ? await st.bind('%' + busca + '%').all() : await st.all()).results;
   const t = agora();
@@ -90,6 +91,7 @@ ${caixasProdutos()}
 <div class="row"><label style="flex-direction:row;gap:6px;color:#edeef2"><input type="checkbox" name="so_demo" value="1"> so conta demo (teste gratis)</label>
 <label>Observacao<input name="obs" size="40" placeholder="ex.: cortesia, parceiro"></label><button>Liberar</button></div></form></div>
 <div class="card"><h2>Clientes</h2><form class="row" method="get" action="/admin"><input name="q" value="${esc(busca)}" placeholder="buscar e-mail, nome ou conta" size="32"><button class="sec">Buscar</button></form><br>
+<p class="dim">${todos ? 'Mostrando todos, inclusive quem so iniciou uma compra. <a href="/admin">Esconder</a>' : 'Mostrando quem ja teve licenca. <a href="/admin?todos=1">Mostrar todos</a>'}</p>
 <table><tr><th>E-mail</th><th>Nome</th><th>Situacao</th><th>Desde</th></tr>${linhas || '<tr><td colspan=4 class="dim">nenhum cliente</td></tr>'}</table></div>`, msg);
 }
 
@@ -141,6 +143,9 @@ async function pgVersoes(db, msg) {
 
 const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 
+const STPED = { aguardando: 'aguardando pagamento', expirado: 'expirado (nao pago)', pago: 'pago', refunded: 'reembolsado', charged_back: 'contestado',
+  assinatura_ativa: 'assinatura ativa', assinatura_cancelada: 'assinatura cancelada', assinatura_pausada: 'assinatura pausada' };
+
 async function pgPedidos(db, msg) {
   const ped = (await db.prepare('SELECT p.*, c.email FROM pedidos p JOIN clientes c ON c.id=p.cliente_id ORDER BY p.id DESC LIMIT 300').all()).results;
   const t = agora(), mes = t - 30 * 86400;
@@ -149,7 +154,7 @@ async function pgPedidos(db, msg) {
   const testes = (await db.prepare("SELECT COUNT(DISTINCT cliente_id) n FROM licencas WHERE status='ativa' AND expira>? AND origem='teste'").bind(t).first());
   const cor = (st) => (['pago', 'assinatura_ativa'].includes(st) ? 'ok' : ['refunded', 'charged_back', 'assinatura_cancelada'].includes(st) ? 'bad' : 'dim');
   const l = ped.map((p) => `<tr><td>#${p.id}</td><td class="dim">${data(p.criado)}</td><td><a href="/admin/cliente?id=${p.cliente_id}">${esc(p.email)}</a></td>
-    <td>${esc(p.produtos === 'TUDO' ? 'SUITE' : p.produtos.replace(/,/g, ', '))}</td><td>${p.modo === 'assinatura' ? 'cartao mensal' : p.meses + ' mes(es)'}</td><td>${brl(p.valor)}</td><td class="${cor(p.status)}">${esc(p.status)}</td></tr>`).join('');
+    <td>${esc(p.produtos === 'TUDO' ? 'SUITE' : p.produtos.replace(/,/g, ', '))}</td><td>${p.modo === 'assinatura' ? 'cartao mensal' : p.meses + ' mes(es)'}</td><td>${brl(p.valor)}</td><td class="${cor(p.status)}">${esc(STPED[p.status] || p.status)}</td></tr>`).join('');
   return pagina('Pedidos', `<div class="card"><h2>Ultimos 30 dias</h2><div class="row" style="gap:40px">
 <div><div class="dim">Recebido</div><b style="font-size:22px">${brl(pagos.s)}</b> <span class="dim">(${pagos.n} pagamentos)</span></div>
 <div><div class="dim">Clientes pagantes ativos</div><b style="font-size:22px">${ativos.n}</b></div><div><div class="dim">Em teste gratis</div><b style="font-size:22px">${testes.n}</b></div></div></div>
@@ -173,6 +178,20 @@ async function pgPrecos(db, msg) {
 <label>Trimestral (%)${num('tri', p.tri, 70)}</label><label>Anual (%)${num('anual', p.anual, 70)}</label>
 <label>Teste gratis (dias)${num('teste_dias', p.teste_dias, 70)}</label><label>Folga apos vencer (dias)${num('folga_dias', p.folga_dias, 70)}</label></div></div>
 <button>Salvar precos</button> <a href="/comprar" target="_blank" style="margin-left:14px">ver pagina de compra</a></form>`, msg);
+}
+
+const PASTAS = { Indicators: 'Indicadores', Experts: 'Experts (robos)', Services: 'Servicos' };
+async function pgArquivos(db, msg) {
+  const { results } = await db.prepare('SELECT caminho, produto, versao, tamanho, atualizado FROM arquivos ORDER BY produto, caminho').all();
+  const l = results.map((r) => `<tr><td class="mono">${esc(r.caminho)}</td><td>${esc(r.produto)}</td><td>${esc(r.versao)}</td><td>${Math.round(r.tamanho / 1024)} KB</td><td class="dim">${data(r.atualizado)}</td>
+    <td><form method="post" action="/admin/acao" onsubmit="return confirm('Remover este arquivo do download?')"><input type="hidden" name="acao" value="arq_rem"><input type="hidden" name="caminho" value="${esc(r.caminho)}"><button class="sec">Remover</button></form></td></tr>`).join('');
+  const opts = ['SERVICO', ...CODIGOS].map((c) => `<option value="${c}">${c === 'SERVICO' ? 'SERVICO (P2 Licenca, vai para todos)' : c}</option>`).join('');
+  return pagina('Arquivos', `<div class="card"><h2>Publicar arquivo (.ex5)</h2>
+<p class="dim">O cliente baixa um zip so com os arquivos dos produtos do plano dele, mais o servico P2 Licenca. Envie a versao protegida (Cloud Protector). Enviar de novo um arquivo com o mesmo nome substitui o anterior.</p>
+<form method="post" action="/admin/acao" enctype="multipart/form-data" class="row"><input type="hidden" name="acao" value="arq_add">
+<label>Produto<select name="produto">${opts}</select></label><label>Pasta no MT5<select name="pasta">${Object.entries(PASTAS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+<label>Versao<input name="versao" size="6" placeholder="1.05"></label><label>Arquivo<input type="file" name="arq" accept=".ex5" required></label><button>Publicar</button></form></div>
+<div class="card"><h2>Publicados</h2><table><tr><th>Caminho no zip</th><th>Produto</th><th>Versao</th><th>Tamanho</th><th>Atualizado</th><th></th></tr>${l || '<tr><td colspan=6 class="dim">nenhum arquivo</td></tr>'}</table></div>`, msg);
 }
 
 async function pgEventos(db, msg) {
@@ -270,6 +289,24 @@ async function acao(db, f) {
       await evento(db, 'precos', null, 'tabela de precos atualizada');
       return ir('/admin/precos', 'Precos salvos.');
     }
+    case 'arq_add': {
+      const arq = f.get('arq'), produto = String(f.get('produto') || ''), pasta = String(f.get('pasta') || '');
+      if (!arq || typeof arq === 'string' || !arq.size) return ir('/admin/arquivos', 'ERRO: escolha um arquivo');
+      if (!(produto === 'SERVICO' || CODIGOS.includes(produto)) || !PASTAS[pasta]) return ir('/admin/arquivos', 'ERRO: produto ou pasta invalidos');
+      const nome = String(arq.name || '').replace(/[^\w.\- ]/g, '');
+      if (!/\.ex5$/i.test(nome)) return ir('/admin/arquivos', 'ERRO: envie so arquivos .ex5 (nunca o .mq5)');
+      if (arq.size > 1900 * 1024) return ir('/admin/arquivos', 'ERRO: arquivo maior que 1,9 MB');
+      const caminho = `MQL5/${pasta}/P2 TRADER/${nome}`;
+      const dados = new Uint8Array(await arq.arrayBuffer());
+      await db.prepare('INSERT INTO arquivos(caminho,produto,versao,tamanho,dados,atualizado) VALUES(?,?,?,?,?,?) ON CONFLICT(caminho) DO UPDATE SET produto=excluded.produto, versao=excluded.versao, tamanho=excluded.tamanho, dados=excluded.dados, atualizado=excluded.atualizado')
+        .bind(caminho, produto, String(f.get('versao') || '').trim(), dados.length, dados, t).run();
+      await evento(db, 'arquivo_publicado', null, `${caminho} ${f.get('versao') || ''}`);
+      return ir('/admin/arquivos', 'Arquivo publicado: ' + caminho);
+    }
+    case 'arq_rem':
+      await db.prepare('DELETE FROM arquivos WHERE caminho=?').bind(String(f.get('caminho') || '')).run();
+      await evento(db, 'arquivo_removido', null, String(f.get('caminho') || ''));
+      return ir('/admin/arquivos', 'Arquivo removido.');
     case 'versoes': {
       const ok = (v) => v === '' || /^\d{1,2}\.\d{2}$/.test(v);
       const st = [];
@@ -326,8 +363,9 @@ export async function admin(req, env, url) {
   if (url.pathname === '/admin/eventos') return pgEventos(db, msg);
   if (url.pathname === '/admin/pedidos') return pgPedidos(db, msg);
   if (url.pathname === '/admin/precos') return pgPrecos(db, msg);
+  if (url.pathname === '/admin/arquivos') return pgArquivos(db, msg);
   if (url.pathname === '/admin/chave') return pgChave(db, msg, req.method === 'POST');
-  return pgClientes(db, msg, url.searchParams.get('q'));
+  return pgClientes(db, msg, url.searchParams.get('q'), url.searchParams.get('todos'));
 }
 
 function pagLogin(erro) {

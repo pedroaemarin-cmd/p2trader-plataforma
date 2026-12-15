@@ -1,49 +1,69 @@
-// Pagina de compra provisoria (o site definitivo vem na fase 4 e usa os mesmos enderecos /v1/checkout e /v1/teste).
+// Páginas públicas: início, preços (compra e teste grátis), obrigado, termos.
+// Os textos de venda definitivos entram na fase 4b (marketing).
 import { lerPrecos } from './precos.js';
 import { PRODUTOS } from './passe.js';
+import { paginaSite } from './cliente.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const brl = (v) => 'R$ ' + Number(v).toFixed(2).replace('.', ',');
+const logado = (req) => /p2cli=\d/.test(req?.headers?.get('Cookie') || '');
 
-const CSS = `*{box-sizing:border-box}body{margin:0;background:#0e0f13;color:#edeef2;font:15px/1.5 Segoe UI,Inter,Arial,sans-serif}
-main{max-width:760px;margin:0 auto;padding:28px 18px}h1{color:#f5b800;font-size:22px;margin:0 0 4px}h2{color:#f5b800;font-size:15px;text-transform:uppercase;margin:0 0 12px}
-.card{background:#17181f;border:1px solid #2c2e38;border-left:3px solid #f5b800;border-radius:10px;padding:16px 18px;margin:16px 0}
-label{display:block;margin:8px 0;color:#c9cbd3}input[type=text],input[type=email],select{width:100%;background:#1e1f27;border:1px solid #3a3c48;color:#edeef2;border-radius:6px;padding:9px 10px;font:inherit}
-.p{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #262833}.dim{color:#8a8d98;font-size:13px}
-button{background:#f5b800;color:#111;border:0;border-radius:8px;padding:11px 18px;font-weight:700;font-size:15px;cursor:pointer;width:100%;margin-top:12px}
-.erro{background:#2a1c1c;border:1px solid #ef4444;padding:10px 14px;border-radius:8px}.g{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}`;
+const DESC = {
+  FLUXO: 'Footprint de agressão no gráfico e saldo de agressão por candle.',
+  GUARDIAO: 'Gerente de risco: trava o dia ao bater o limite de perda ou de ganho.',
+  SUPERDOM: 'Book de ofertas com ordens no clique, zerar e inverter.',
+  BOLETA: 'Boleta com parciais automáticas, grade e ordens no gráfico.',
+  RAIOX: 'Resumo do dia: gap, amplitude, volume, VWAP e referências do dia anterior.',
+  LIQUIDEZ: 'Mapa de calor do book: onde está a liquidez parada.',
+  ABSORCAO: 'Detecta absorção e ordens iceberg no fluxo.',
+  TERMOMETRO: 'Força das ações do índice em tempo real.',
+  ANALISTA: 'Analisa o seu comportamento operacional a partir das suas operações.',
+  AJUSTE: 'Ajuste estimado, vencimento e rolagem do contrato.',
+  REGIOES: 'Mapa de regiões de interesse do dia (WIN, WDO e BIT).',
+};
 
-function html(titulo, corpo) {
-  return new Response(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>${esc(titulo)} - P2 TRADER</title><style>${CSS}</style></head><body><main>${corpo}</main></body></html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+export function paginaInicio(req) {
+  const cards = PRODUTOS.map(([c, n]) => `<div class="card"><h2>${esc(n)}</h2><p>${esc(DESC[c] || '')}</p></div>`).join('');
+  return paginaSite('Ferramentas para MetaTrader 5', `<h1>Ferramentas profissionais para MetaTrader 5</h1>
+<p class="dim">Indicadores e robôs para o mini índice, mini dólar e Bitcoin na B3. Compra, instalação e atualizações pelo site, licença liberada na hora.</p>
+<p><a class="btn" href="/precos">Ver preços</a> <a class="btn sec" href="/precos#teste">Testar grátis por 7 dias</a></p>
+<div id="produtos">${cards}</div>`, '', logado(req));
 }
 
-const campos = `<div class="g"><label>Nome completo<input type="text" name="nome" required></label><label>E-mail<input type="email" name="email" required></label></div>
-<label>CPF (ou CNPJ)<input type="text" name="cpf" inputmode="numeric" placeholder="somente numeros"></label>
-<div class="g"><label>Numero da conta MT5<input type="text" name="login" inputmode="numeric" required></label>
-<label>Servidor da corretora<input type="text" name="srv" list="srvs" required placeholder="ClearInvestimentos-PRD"></label></div>
+const campos = (v = {}) => `<div class="row"><label style="flex:1">Nome completo<input name="nome" required value="${esc(v.nome)}"></label><label style="flex:1">E-mail<input type="email" name="email" required value="${esc(v.email)}"></label></div>
+<div class="row" style="margin-top:8px"><label style="flex:1">CPF (ou CNPJ)<input name="cpf" inputmode="numeric" placeholder="somente números" value="${esc(v.cpf)}"></label>
+<label style="flex:1">Número da conta MT5<input name="login" inputmode="numeric" required value="${esc(v.login)}"></label>
+<label style="flex:1">Servidor da corretora<input name="srv" list="srvs" required placeholder="ClearInvestimentos-PRD" value="${esc(v.srv)}"></label></div>
 <datalist id="srvs"><option value="ClearInvestimentos-PRD"><option value="ClearInvestimentos-DEMO"></datalist>
-<p class="dim">O numero da conta e o servidor aparecem no MT5 em Arquivo &gt; Abrir uma conta, ou no topo da janela Navegador.</p>`;
+<p class="dim">O número da conta e o servidor aparecem no MT5 em Arquivo &gt; Abrir uma conta.</p>`;
 
-export async function paginaComprar(env, erro) {
+// erro: mensagem; form: FormData do envio anterior (para não apagar o que a pessoa digitou)
+export async function paginaComprar(env, erro, form, req) {
   const p = await lerPrecos(env.DB);
-  const lista = PRODUTOS.filter(([c]) => p.produtos[c] > 0)
-    .map(([c, n]) => `<label class="p"><span><input type="checkbox" name="p" value="${c}"> ${esc(n)}</span><span>${brl(p.produtos[c])}/mes</span></label>`).join('');
-  const suite = p.suite > 0 ? `<label class="p"><span><input type="checkbox" name="p" value="TUDO"> <b>Suite completa</b> (todos os produtos, inclusive os futuros)</span><span>${brl(p.suite)}/mes</span></label>` : '';
-  const combos = p.combos.map((c, i) => c.preco > 0 ? `<label class="p"><span><input type="radio" name="p" value="COMBO:${i}"> Combo ${esc(c.nome)}</span><span>${brl(c.preco)}/mes</span></label>` : '').join('');
+  const v = form ? Object.fromEntries(['nome', 'email', 'cpf', 'login', 'srv', 'modo', 'meses'].map((k) => [k, form.get(k) || ''])) : {};
+  const marc = new Set(form ? form.getAll('p') : []);
+  const ck = (c) => (marc.has(c) ? 'checked' : '');
+  const linha = (val, rot, preco) => `<label style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #262833;color:#edeef2"><span><input type="checkbox" name="p" value="${val}" ${ck(val)}> ${rot}</span><span>${brl(preco)}/mês</span></label>`;
+  const lista = PRODUTOS.filter(([c]) => p.produtos[c] > 0).map(([c, n]) => linha(c, esc(n), p.produtos[c])).join('');
+  const suite = p.suite > 0 ? linha('TUDO', '<b>Suíte completa</b> (todos os produtos, inclusive os futuros)', p.suite) : '';
+  const combos = p.combos.map((c, i) => linha('COMBO:' + i, 'Combo ' + esc(c.nome), c.preco)).join('');
   const vende = lista || suite || combos;
-  return html('Comprar', `<h1>P2 TRADER</h1><p class="dim">Pagina provisoria de compra.</p>
-${erro ? `<p class="erro">${esc(erro)}</p>` : ''}
-${vende ? `<form method="post" action="/v1/checkout" class="card"><h2>Assinar</h2>${suite}${combos}${lista}
-<p class="dim">Monte seu plano: ${p.desc3}% de desconto com 3 produtos ou mais, ${p.desc5}% com 5 ou mais.</p>
-<label>Forma de pagamento<select name="modo"><option value="assinatura">Cartao de credito - renova sozinho todo mes</option><option value="avulso">Pix, boleto ou cartao - pagar o periodo</option></select></label>
-<label>Periodo (so para Pix, boleto ou cartao avulso)<select name="meses"><option value="1">1 mes</option><option value="3">3 meses (${p.tri}% off)</option><option value="12">12 meses (${p.anual}% off)</option></select></label>
-${campos}<button>Ir para o pagamento</button></form>` : '<p class="card">Os precos ainda nao foram definidos.</p>'}
-<form method="post" action="/v1/teste" class="card"><h2>Teste gratis</h2><p class="dim">${p.teste_dias} dias com todos os produtos, so em conta demo. Sem cartao.</p>${campos}<button>Liberar teste</button></form>`);
+  const sel = (n, val, txt) => `<option value="${val}" ${v[n] === val ? 'selected' : ''}>${txt}</option>`;
+  return paginaSite('Preços', `<h1>Preços</h1>
+${erro ? `<div class="msg e">Não foi possível continuar: ${esc(erro)}</div>` : ''}
+${vende ? `<form method="post" action="/v1/checkout" class="card"><h2>Monte seu plano</h2>${suite}${combos}${lista}
+<p class="dim">${p.desc3}% de desconto com 3 produtos ou mais, ${p.desc5}% com 5 ou mais.</p>
+<div class="row"><label style="flex:2">Forma de pagamento<select name="modo">${sel('modo', 'avulso', 'Pix, boleto ou cartão - pagar o período')}${sel('modo', 'assinatura', 'Cartão de crédito - renova sozinho todo mês')}</select></label>
+<label style="flex:1">Período (Pix, boleto ou cartão avulso)<select name="meses">${sel('meses', '1', '1 mês')}${sel('meses', '3', `3 meses (${p.tri}% off)`)}${sel('meses', '12', `12 meses (${p.anual}% off)`)}</select></label></div>
+${campos(v)}<button style="margin-top:12px;width:100%">Ir para o pagamento</button></form>` : '<div class="card">Os preços ainda não foram definidos.</div>'}
+<form method="post" action="/v1/teste" class="card" id="teste"><h2>Teste grátis</h2><p class="dim">${p.teste_dias} dias com todos os produtos, só em conta demo. Sem cartão.</p>${campos()}<button style="margin-top:12px;width:100%">Liberar teste</button></form>`, '', logado(req));
 }
 
-export function paginaObrigado(msg) {
-  return html('Obrigado', `<h1>Obrigado!</h1><div class="card">${msg ? `<p>${esc(msg)}</p>` : '<p>Assim que o Mercado Pago confirmar o pagamento, a sua licenca e liberada automaticamente. No Pix e no cartao isso leva poucos segundos; no boleto, ate 2 dias uteis.</p>'}
-<p>Para usar no MT5:</p><ol><li>Em Ferramentas &gt; Opcoes &gt; Expert Advisors, marque "Permitir WebRequest" e adicione <b>https://api.p2trader.com.br</b>.</li>
-<li>No Navegador, em Servicos, clique com o botao direito em <b>P2_Licenca</b> e escolha Iniciar.</li><li>Coloque os produtos no grafico.</li></ol></div>`);
+export function paginaObrigado(msg, req) {
+  return paginaSite('Obrigado', `<h1>Obrigado!</h1><div class="card">${msg ? `<p>${esc(msg)}</p>` : '<p>Assim que o Mercado Pago confirmar o pagamento, a licença é liberada sozinha e você recebe um e-mail. No Pix e no cartão isso leva segundos; no boleto, até 2 dias úteis.</p>'}
+<p>Os arquivos e o passo a passo de instalação estão na <a href="/conta">área do cliente</a>. Para entrar, use o mesmo e-mail da compra.</p></div>`, '', logado(req));
+}
+
+export function paginaTexto(titulo, req) {
+  return paginaSite(titulo, `<h1>${esc(titulo)}</h1><div class="card"><p>Em elaboração.</p></div>`, '', logado(req));
 }

@@ -3,12 +3,15 @@
 import { agora, evento } from './db.js';
 import { lerPrecos, calcular } from './precos.js';
 import { hex } from './chave.js';
+import { enviar, MSG } from './email.js';
+
+const AREA = 'https://p2trader.com.br/conta';
 
 const API = 'https://api.mercadopago.com';
 const BASE = 'https://api.p2trader.com.br';
 const DIA = 86400;
 
-async function mp(env, metodo, caminho, corpo) {
+export async function mp(env, metodo, caminho, corpo) {
   if (!env.MP_ACCESS_TOKEN) throw new Error('MP_ACCESS_TOKEN nao configurado');
   const r = await fetch((env.MP_API || API) + caminho, {
     method: metodo,
@@ -56,7 +59,7 @@ async function clienteDe(db, d) {
 }
 
 // cadastra a conta MT5 no cliente; devolve mensagem de erro ou ''
-async function ligarConta(db, cid, login, srv) {
+export async function ligarConta(db, cid, login, srv) {
   const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
   if (ja && ja.cliente_id !== cid) return 'essa conta MT5 ja esta cadastrada em outro cliente';
   if (!ja) {
@@ -82,6 +85,7 @@ export async function criarTeste(env, f) {
     .bind(c.id, 'TUDO', t + p.teste_dias * DIA, 1, 'teste', 'teste gratis', t, t).run();
   await db.prepare('UPDATE clientes SET teste_usado=1 WHERE id=?').bind(c.id).run();
   await evento(db, 'teste_gratis', c.id, `${p.teste_dias} dias, conta ${d.login}`);
+  await enviar(env, d.email, ...MSG.teste(d.nome, p.teste_dias, AREA), c.id);
   return { dias: p.teste_dias };
 }
 
@@ -133,7 +137,8 @@ export async function criarCheckout(env, f) {
 }
 
 // ---------- ativar / estender / reembolsar -----------------------------------------
-async function ativar(db, pedido, dias, pagId, valor) {
+async function ativar(env, pedido, dias, pagId, valor) {
+  const db = env.DB;
   const t = agora();
   const p = await lerPrecos(db);
   const ref = 'pedido:' + pedido.id;
@@ -141,22 +146,32 @@ async function ativar(db, pedido, dias, pagId, valor) {
   if (lic) {
     // extensao: soma o periodo a partir da validade sem a folga
     const base = Math.max(lic.expira - p.folga_dias * DIA, t);
-    await db.prepare("UPDATE licencas SET expira=?, status='ativa', atualizado=? WHERE id=?").bind(base + dias * DIA + p.folga_dias * DIA, t, lic.id).run();
+    const ate = base + dias * DIA + p.folga_dias * DIA;
+    await db.prepare("UPDATE licencas SET expira=?, status='ativa', avisos='', atualizado=? WHERE id=?").bind(ate, t, lic.id).run();
+    const c = await db.prepare('SELECT email FROM clientes WHERE id=?').bind(pedido.cliente_id).first();
+    if (c) await enviar(env, c.email, ...MSG.renovado(pedido.produtos, ate - p.folga_dias * DIA), pedido.cliente_id);
   } else {
     await db.prepare('INSERT INTO licencas(cliente_id,produtos,expira,origem,ref,obs,criado,atualizado) VALUES(?,?,?,?,?,?,?,?)')
       .bind(pedido.cliente_id, pedido.produtos, t + (dias + p.folga_dias) * DIA, 'mercadopago', ref, pedido.modo, t, t).run();
     const erro = await ligarConta(db, pedido.cliente_id, pedido.login, pedido.srv);
     if (erro) await evento(db, 'conta_conflito', pedido.cliente_id, `pedido #${pedido.id}: ${erro}`);
+    const c = await db.prepare('SELECT email, nome FROM clientes WHERE id=?').bind(pedido.cliente_id).first();
+    if (c) await enviar(env, c.email, ...MSG.boasVindas(c.nome, pedido.produtos, t + dias * DIA, AREA), pedido.cliente_id);
   }
-  await db.prepare("UPDATE pedidos SET status='pago', atualizado=? WHERE id=?").bind(t, pedido.id).run();
+  await db.prepare("UPDATE pedidos SET status='pago', pago_em=COALESCE(pago_em, ?), atualizado=? WHERE id=?").bind(t, t, pedido.id).run();
   await evento(db, 'pagamento_aprovado', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}, R$ ${valor}, +${dias} dias`);
 }
 
-async function reembolsar(db, pedido, pagId, st) {
+export async function reembolsar(env, pedido, pagId, st) {
+  const db = env.DB;
   const t = agora();
+  const atual = await db.prepare('SELECT status FROM pedidos WHERE id=?').bind(pedido.id).first();
+  if (atual && atual.status === st) return;   // ja tratado (ex.: reembolso pedido pela area do cliente e depois o aviso do Mercado Pago)
   await db.prepare("UPDATE licencas SET status=?, atualizado=? WHERE ref=?").bind(st === 'charged_back' ? 'estornada' : 'reembolsada', t, 'pedido:' + pedido.id).run();
   await db.prepare('UPDATE pedidos SET status=?, atualizado=? WHERE id=?').bind(st, t, pedido.id).run();
   await evento(db, st === 'charged_back' ? 'estorno' : 'reembolso', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}`);
+  const c = await db.prepare('SELECT email FROM clientes WHERE id=?').bind(pedido.cliente_id).first();
+  if (c) await enviar(env, c.email, ...MSG.reembolso(pedido.produtos), pedido.cliente_id);
 }
 
 // processa um pagamento do Mercado Pago (avulso ou cobranca de assinatura)
@@ -182,11 +197,15 @@ async function processarPagamento(env, pagId, pedidoHint) {
     if (Math.abs(Number(pg.transaction_amount) - pedido.valor) > 0.01)
       await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pg.transaction_amount}`);
     const dias = pedido.modo === 'assinatura' ? 30 : pedido.meses === 12 ? 365 : pedido.meses * 30;
-    await ativar(db, pedido, dias, pagId, pg.transaction_amount);
+    await ativar(env, pedido, dias, pagId, pg.transaction_amount);
   } else if (['refunded', 'charged_back'].includes(pg.status) && (!antes || antes.status !== pg.status)) {
-    await reembolsar(db, pedido, pagId, pg.status);
+    await reembolsar(env, pedido, pagId, pg.status);
   } else if (pg.status === 'rejected' && pedido.modo === 'assinatura') {
-    await evento(db, 'cobranca_recusada', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}`);
+    if (!antes || antes.status !== 'rejected') {
+      await evento(db, 'cobranca_recusada', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}`);
+      const c = await db.prepare('SELECT email FROM clientes WHERE id=?').bind(pedido.cliente_id).first();
+      if (c) await enviar(env, c.email, ...MSG.recusado(AREA), pedido.cliente_id);
+    }
   }
 }
 
@@ -209,9 +228,9 @@ async function processarOrder(env, orderId) {
   if (st === 'approved' && (!antes || antes.status !== 'approved')) {
     if (Math.abs(pago - pedido.valor) > 0.01) await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pago}`);
     const dias = pedido.meses === 12 ? 365 : pedido.meses * 30;
-    await ativar(db, pedido, dias, o.id, pago);
+    await ativar(env, pedido, dias, o.id, pago);
   } else if ((st === 'refunded' || st === 'charged_back') && (!antes || antes.status !== st)) {
-    await reembolsar(db, pedido, o.id, st);
+    await reembolsar(env, pedido, o.id, st);
   }
 }
 

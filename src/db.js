@@ -63,6 +63,18 @@ const SCHEMA = [
      status TEXT NOT NULL,
      valor REAL,
      quando INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS logins (
+     token TEXT PRIMARY KEY,
+     cliente_id INTEGER NOT NULL,
+     expira INTEGER NOT NULL,
+     usado INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS arquivos (
+     caminho TEXT PRIMARY KEY,
+     produto TEXT NOT NULL,
+     versao TEXT NOT NULL DEFAULT '',
+     tamanho INTEGER NOT NULL,
+     dados BLOB NOT NULL,
+     atualizado INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS ix_lic_cli ON licencas(cliente_id)`,
   `CREATE INDEX IF NOT EXISTS ix_ped_mp ON pedidos(mp_id)`,
   `CREATE INDEX IF NOT EXISTS ix_contas_cli ON contas(cliente_id)`,
@@ -72,6 +84,8 @@ const SCHEMA = [
 const COLUNAS = [
   ['clientes', 'cpf', "TEXT NOT NULL DEFAULT ''"],
   ['clientes', 'teste_usado', 'INTEGER NOT NULL DEFAULT 0'],
+  ['licencas', 'avisos', "TEXT NOT NULL DEFAULT ''"],
+  ['pedidos', 'pago_em', 'INTEGER'],
 ];
 
 let pronto = false;

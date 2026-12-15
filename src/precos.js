@@ -28,6 +28,7 @@ export function calcular(precos, sel, meses, modo) {
   if (modo === 'assinatura') meses = 1;
   if (![1, 3, 12].includes(meses)) throw new Error('periodo invalido');
   let mensal, produtos, nome;
+  if (sel.some((x) => String(x).startsWith('COMBO:')) && sel.length > 1) throw new Error('o combo ja tem os produtos dele; marque so o combo');
   if (sel.includes('TUDO')) {
     if (!(precos.suite > 0)) throw new Error('suite indisponivel');
     mensal = precos.suite; produtos = ['TUDO']; nome = 'Suite completa P2 TRADER';
