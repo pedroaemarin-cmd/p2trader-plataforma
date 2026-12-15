@@ -88,7 +88,7 @@ export const MSG = {
   venceu: (prods, url) => ['Seu acesso venceu - P2 TRADER', 'Acesso encerrado',
     `O acesso a <b>${esc(nomesProdutos(prods))}</b> venceu e os produtos foram bloqueados. Quando quiser voltar, é só renovar.${botao(url, 'Renovar')}`],
   pedido: (id, cond) => [`Pedido #${id} recebido - P2 TRADER`, `Recebemos seu pedido #${id}`,
-    `Estas são as condições que você aceitou (termos de uso e política de privacidade versão 1.0, disponíveis em ${SITE}/termos e ${SITE}/privacidade):
+    `Consulte os documentos do pedido.<br><a style="color:#f5b800" href="${SITE}/termos">Termos de Uso</a><br><a style="color:#f5b800" href="${SITE}/privacidade">Política de Privacidade</a><br><br>Estas são as condições que você aceitou ao fazer o pedido.
 <ul style="padding-left:18px">${cond.map((x) => `<li style="margin:6px 0">${esc(x)}</li>`).join('')}</ul>
 O acesso é liberado assim que o Mercado Pago confirmar o pagamento. Se você não concluiu o pagamento, nada é cobrado e o pedido expira em 24 horas.`],
   renovaAnual: (prods, quando, valor, url) => ['Sua assinatura anual renova em 30 dias - P2 TRADER', 'Aviso de renovação anual',

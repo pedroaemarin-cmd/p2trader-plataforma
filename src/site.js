@@ -124,7 +124,7 @@ export const AJUDA_CONTA = `<details class="ajuda"><summary><i>?</i>Onde encontr
 <p>Não informe a senha: a P2 nunca pede a senha da sua conta.</p></div></details>`;
 
 const caixaAceite = (extra = '') => `<label class="small" style="flex-direction:row;align-items:flex-start;color:var(--ink);margin-top:14px"><input type="checkbox" name="aceite" value="1" required>
-<span>Li e aceito os <a class="gold" href="/termos" target="_blank">Termos de uso</a> e a <a class="gold" href="/privacidade" target="_blank">Política de privacidade</a> (versão ${TERMOS_VERSAO})${extra}.</span></label>`;
+<span>Li e aceito os <a class="gold" href="/termos" target="_blank">Termos de uso</a> (versão ${TERMOS_VERSAO}) e a <a class="gold" href="/privacidade" target="_blank">Política de privacidade</a> (versão %%PRIV_VERSAO%%)${extra}.</span></label>`;
 
 const nomeProd = (c) => (CATALOGO.find((k) => k[0] === c) || [c, c])[1];
 const linkRevisar = (plano, periodo) => `/precos/revisar?plano=${encodeURIComponent(plano)}&periodo=${periodo}`;
