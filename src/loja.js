@@ -18,7 +18,6 @@ const DESC = {
   ABSORCAO: 'Detecta absorção e ordens iceberg no fluxo.',
   TERMOMETRO: 'Força das ações do índice em tempo real.',
   ANALISTA: 'Analisa o seu comportamento operacional a partir das suas operações.',
-  AJUSTE: 'Ajuste estimado, vencimento e rolagem do contrato.',
   REGIOES: 'Mapa de regiões de interesse do dia (WIN, WDO e BIT).',
 };
 

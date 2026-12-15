@@ -14,7 +14,6 @@ export const PRODUTOS = [
   ['ABSORCAO', 'Absorcao e Iceberg'],
   ['TERMOMETRO', 'Termometro'],
   ['ANALISTA', 'Analista Comportamental'],
-  ['AJUSTE', 'Painel de Ajuste e Vencimento'],
   ['REGIOES', 'Mapa de Regioes'],
 ];
 export const CODIGOS = PRODUTOS.map((p) => p[0]);
