@@ -75,17 +75,20 @@
     iniciado = true;
     gtag('consent', 'default', { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
     gtag('js', new Date());
-    // page_view enviado manualmente (send_page_view:false) para levar debug_mode no próprio evento:
-    // o debug_mode só na configuração não chegava aos envios (_dbg ausente), e o DebugView ficava vazio.
+    // Verificado em produção: nesta propriedade os parâmetros do gtag('config') são ignorados (debug_mode, page_location,
+    // send_page_view). Por isso a URL limpa e as travas de anúncios vão por gtag('set'), que vale para TODOS os envios,
+    // inclusive o page_view automático; e o debug_mode vai em cada evento (é o que o DebugView reconhece).
     var pagina = { page_location: limparURL(location.href), page_referrer: limparReferrer(), page_title: tituloSeguro() };
-    var cfg = { page_location: pagina.page_location, page_referrer: pagina.page_referrer, page_title: pagina.page_title, allow_google_signals: false, allow_ad_personalization_signals: false, send_page_view: false };
+    gtag('set', { page_location: pagina.page_location, page_referrer: pagina.page_referrer, page_title: pagina.page_title, allow_google_signals: false, allow_ad_personalization_signals: false });
+    var cfg = { send_page_view: !DEBUG, allow_google_signals: false, allow_ad_personalization_signals: false };
     if (DEBUG) cfg.debug_mode = true;
     gtag('config', GA, cfg);
     var s = document.createElement('script');
     s.async = true;
     s.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA);
     document.head.appendChild(s);
-    ev('page_view', pagina);
+    // modo teste: page_view próprio com debug_mode para aparecer no DebugView (pode somar ao automático: só tráfego de teste)
+    if (DEBUG) ev('page_view', pagina);
     eventosDaPagina();
   }
   function ev(nome, params) { if (!iniciado) return; params = params || {}; if (params.items) params.items = limparItens(params.items); if (DEBUG) params.debug_mode = true; gtag('event', nome, params); }

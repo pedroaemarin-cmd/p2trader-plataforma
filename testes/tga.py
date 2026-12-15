@@ -54,13 +54,14 @@ async def navegador():
                 await c.close(); continue
             await pg.click('#p2ck button[data-a="aceitar"]'); await pg.wait_for_timeout(800)
             ok('aceitar carrega o gtag', any('gtag/js?id=G-NNQ3CT4RWK' in u for u in google))
-            cfg=[e for e in dl if e[0]=='config']
-            ok('page_location limpa (so utm, sem email/cpf)', cfg and cfg[0][2]['page_location']=='http://localhost:8787/precos?utm_source=instagram&utm_campaign=lancamento', cfg and cfg[0][2]['page_location'])
+            cfgc=[e for e in dl if e[0]=='config']
+            cfg=[e for e in dl if e[0]=='set']
+            ok('page_location limpa via set (so utm, sem email/cpf)', cfg and cfg[0][1]['page_location']=='http://localhost:8787/precos?utm_source=instagram&utm_campaign=lancamento', cfg and cfg[0][1]['page_location'])
             cons=[e for e in dl if e[0]=='consent']
             ok('consent: analytics concedido, anuncios negados', cons and cons[0][2]=={'analytics_storage':'granted','ad_storage':'denied','ad_user_data':'denied','ad_personalization':'denied'})
-            ok('sinais do Google e anuncios personalizados desligados', cfg and cfg[0][2]['allow_google_signals'] is False and cfg[0][2]['allow_ad_personalization_signals'] is False and cfg[0][2].get('debug_mode') is True)
+            ok('sinais do Google e anuncios personalizados desligados (set e config) e debug na config', cfg[0][1]['allow_google_signals'] is False and cfg[0][1]['allow_ad_personalization_signals'] is False and cfgc[0][2]['allow_google_signals'] is False and cfgc[0][2].get('debug_mode') is True)
             pv=[e for e in dl if e[0]=='event' and e[1]=='page_view']
-            ok('page_view enviado como evento com debug_mode e URL limpa (send_page_view desligado na config)', pv and pv[0][2].get('debug_mode') is True and pv[0][2]['page_location'].endswith('/precos?utm_source=instagram&utm_campaign=lancamento') and cfg[0][2]['send_page_view'] is False, pv and pv[0][2])
+            ok('page_view enviado como evento com debug_mode e URL limpa (send_page_view desligado na config)', pv and pv[0][2].get('debug_mode') is True and pv[0][2]['page_location'].endswith('/precos?utm_source=instagram&utm_campaign=lancamento') and cfgc[0][2]['send_page_view'] is False, pv and pv[0][2])
             ok('todo evento leva debug_mode no modo teste', all(e[2].get('debug_mode') is True for e in dl if e[0]=='event'))
             vil=[e for e in dl if e[0]=='event' and e[1]=='view_item_list']
             ok('view_item_list com planos e precos', vil and any(i['item_id']=='FULL' and i['price']==99.9 for i in vil[0][2]['items']), len(vil[0][2]['items']) if vil else '')

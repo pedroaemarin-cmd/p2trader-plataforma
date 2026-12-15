@@ -37,7 +37,7 @@ async function finalizar(env, req, r, p) {
   else if (paginaRastreavel(p) && (out.headers.get('Content-Type') || '').includes('text/html')) {
     const cfg = await lerAnalytics(env.DB);
     if (cfg.modo !== 'desligado' && gaAtivo(cfg, await emPrevia(req, env.DB))) {
-      const h = (await out.text()).replace('</head>', `<script src="/assets/p2-consent.js?v=4" defer data-ga="${cfg.id}"${cfg.modo === 'teste' ? ' data-debug="1"' : ''}></script></head>`);
+      const h = (await out.text()).replace('</head>', `<script src="/assets/p2-consent.js?v=5" defer data-ga="${cfg.id}"${cfg.modo === 'teste' ? ' data-debug="1"' : ''}></script></head>`);
       const hd = new Headers(out.headers);
       hd.set('Content-Security-Policy', CSP_GA);
       hd.delete('Content-Length');

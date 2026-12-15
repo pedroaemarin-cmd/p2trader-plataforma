@@ -90,7 +90,7 @@ async def nav():
         pg=await c.new_page(); await pg.expose_function('logga', lambda s: dl.append(json.loads(s)))
         pg.on('request', lambda rq: chamadas.append(rq.url) if '/v1/consentimento' in rq.url else None)
         await pg.goto(B+'/precos?utm_source=joao%40gmail.com&utm_medium=social&utm_campaign=lancamento_dez&utm_term=12345678909&utm_content=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9&utm_id=cpf_123', referer='https://outro-site.com/perfil/joao@gmail.com?token=abc'); await pg.wait_for_timeout(800)
-        cfg=[e for e in dl if e[0]=='config'][0][2]
+        cfg=[e for e in dl if e[0]=='set'][0][1]
         ok('UTM: valores com e-mail/CPF/token/palavra sensivel descartados, os bons mantidos', cfg['page_location']=='http://localhost:8787/precos?utm_medium=social&utm_campaign=lancamento_dez', cfg['page_location'])
         ok('referencia externa: so o dominio', cfg['page_referrer']=='https://outro-site.com/', cfg['page_referrer'])
         ok('titulo da pagina limpo enviado', cfg['page_title']=='Planos e preços MT5 | P2 Trader Center', cfg['page_title'])
@@ -99,8 +99,8 @@ async def nav():
         # referencia interna
         await pg.goto(B+'/boleta-gradiente-mt5?utm_source=whatsapp'); await pg.wait_for_timeout(300)
         await pg.click('a[href="/precos"]'); await pg.wait_for_timeout(700)
-        cfgs=[e for e in dl if e[0]=='config']
-        ok('referencia interna: caminho limpo do proprio site', cfgs[-1][2]['page_referrer'] in ('http://localhost:8787/boleta-gradiente-mt5?utm_source=whatsapp','http://localhost:8787/boleta-gradiente-mt5'), cfgs[-1][2]['page_referrer'])
+        cfgs=[e for e in dl if e[0]=='set']
+        ok('referencia interna: caminho limpo do proprio site', cfgs[-1][1]['page_referrer'] in ('http://localhost:8787/boleta-gradiente-mt5?utm_source=whatsapp','http://localhost:8787/boleta-gradiente-mt5'), cfgs[-1][1]['page_referrer'])
         # revogacao pelo banner avisa o servidor
         await c.add_cookies([{'name':'_ga','value':'GA1.1.424242.1797340000','domain':'localhost','path':'/'}])
         p8=checkout('5008','424242.1797340000')
