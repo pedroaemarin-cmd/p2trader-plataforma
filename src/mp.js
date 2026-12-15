@@ -1,0 +1,235 @@
+// Mercado Pago: criar cobranca (assinatura no cartao ou pagamento avulso) e receber os avisos.
+// Segredos: MP_ACCESS_TOKEN (credencial da aplicacao) e MP_WEBHOOK_SECRET (assinatura secreta dos webhooks).
+import { agora, evento } from './db.js';
+import { lerPrecos, calcular } from './precos.js';
+import { hex } from './chave.js';
+
+const API = 'https://api.mercadopago.com';
+const BASE = 'https://api.p2trader.com.br';
+const DIA = 86400;
+
+async function mp(env, metodo, caminho, corpo) {
+  if (!env.MP_ACCESS_TOKEN) throw new Error('MP_ACCESS_TOKEN nao configurado');
+  const r = await fetch((env.MP_API || API) + caminho, {
+    method: metodo,
+    headers: {
+      Authorization: 'Bearer ' + env.MP_ACCESS_TOKEN,
+      'Content-Type': 'application/json',
+      ...(metodo === 'POST' ? { 'X-Idempotency-Key': crypto.randomUUID() } : {}),
+    },
+    body: corpo ? JSON.stringify(corpo) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Mercado Pago ${r.status}: ${j.message || j.error || 'erro'}`);
+  return j;
+}
+
+// ---------- cliente e conta --------------------------------------------------
+const limpa = (s, n) => String(s ?? '').trim().slice(0, n);
+export function validarDados(f) {
+  const email = limpa(f.get('email'), 120).toLowerCase();
+  const nome = limpa(f.get('nome'), 80);
+  const cpf = limpa(f.get('cpf'), 20).replace(/\D/g, '');
+  const login = limpa(f.get('login'), 20);
+  const srv = limpa(f.get('srv'), 64);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('e-mail invalido');
+  if (nome.length < 3) throw new Error('informe o nome');
+  if (cpf && cpf.length !== 11 && cpf.length !== 14) throw new Error('CPF/CNPJ invalido');
+  if (!/^\d{3,20}$/.test(login)) throw new Error('numero da conta MT5 invalido');
+  if (!/^[\w.\- ]{3,64}$/.test(srv)) throw new Error('servidor da corretora invalido');
+  return { email, nome, cpf, login, srv };
+}
+
+async function clienteDe(db, d) {
+  await db.prepare(`INSERT INTO clientes(email,nome,cpf,criado) VALUES(?,?,?,?)
+    ON CONFLICT(email) DO UPDATE SET nome=excluded.nome, cpf=CASE WHEN excluded.cpf<>'' THEN excluded.cpf ELSE clientes.cpf END`)
+    .bind(d.email, d.nome, d.cpf, agora()).run();
+  return db.prepare('SELECT * FROM clientes WHERE email=?').bind(d.email).first();
+}
+
+// cadastra a conta MT5 no cliente; devolve mensagem de erro ou ''
+async function ligarConta(db, cid, login, srv) {
+  const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
+  if (ja && ja.cliente_id !== cid) return 'essa conta MT5 ja esta cadastrada em outro cliente';
+  if (!ja) {
+    await db.prepare('INSERT INTO contas(cliente_id,login,srv,criado) VALUES(?,?,?,?)').bind(cid, login, srv, agora()).run();
+    await evento(db, 'conta_cadastrada', cid, `${login} @ ${srv}`);
+  }
+  return '';
+}
+
+// ---------- teste gratis -------------------------------------------------------
+export async function criarTeste(env, f) {
+  const db = env.DB;
+  const d = validarDados(f);
+  const p = await lerPrecos(db);
+  const c0 = await db.prepare('SELECT teste_usado FROM clientes WHERE email=?').bind(d.email).first();
+  const conta0 = await db.prepare('SELECT 1 FROM contas WHERE login=? AND srv=?').bind(d.login, d.srv).first();
+  if ((c0 && c0.teste_usado) || conta0) throw new Error('o teste gratis ja foi usado por esse e-mail ou conta');
+  const c = await clienteDe(db, d);
+  const erro = await ligarConta(db, c.id, d.login, d.srv);
+  if (erro) throw new Error(erro);
+  const t = agora();
+  await db.prepare('INSERT INTO licencas(cliente_id,produtos,expira,so_demo,origem,obs,criado,atualizado) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(c.id, 'TUDO', t + p.teste_dias * DIA, 1, 'teste', 'teste gratis', t, t).run();
+  await db.prepare('UPDATE clientes SET teste_usado=1 WHERE id=?').bind(c.id).run();
+  await evento(db, 'teste_gratis', c.id, `${p.teste_dias} dias, conta ${d.login}`);
+  return { dias: p.teste_dias };
+}
+
+// ---------- checkout ---------------------------------------------------------------
+// devolve a URL do Mercado Pago para onde o comprador deve ir
+export async function criarCheckout(env, f) {
+  const db = env.DB;
+  const d = validarDados(f);
+  const modo = f.get('modo') === 'assinatura' ? 'assinatura' : 'avulso';
+  const meses = Number(f.get('meses')) || 1;
+  const sel = f.getAll('p');
+  const precos = await lerPrecos(db);
+  const calc = calcular(precos, sel, meses, modo);
+  const c = await clienteDe(db, d);
+  const conta = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(d.login, d.srv).first();
+  if (conta && conta.cliente_id !== c.id) throw new Error('essa conta MT5 ja esta cadastrada em outro cliente');
+  const t = agora();
+  const r = await db.prepare('INSERT INTO pedidos(cliente_id,produtos,modo,meses,valor,login,srv,criado,atualizado) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id')
+    .bind(c.id, calc.produtos.join(','), modo, calc.meses, calc.valor, d.login, d.srv, t, t).first();
+  const ref = 'P' + r.id;
+  let url, mpId;
+  if (modo === 'assinatura') {
+    const j = await mp(env, 'POST', '/preapproval', {
+      reason: calc.nome,
+      external_reference: ref,
+      payer_email: d.email,
+      back_url: BASE + '/obrigado',
+      auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: calc.valor, currency_id: 'BRL' },
+      status: 'pending',
+    });
+    url = j.init_point; mpId = j.id;
+  } else {
+    const j = await mp(env, 'POST', '/checkout/preferences', {
+      items: [{ id: ref, title: calc.nome, quantity: 1, unit_price: calc.valor, currency_id: 'BRL' }],
+      payer: { email: d.email, name: d.nome },
+      external_reference: ref,
+      notification_url: BASE + '/v1/mp/webhook',
+      back_urls: { success: BASE + '/obrigado', pending: BASE + '/obrigado', failure: BASE + '/obrigado' },
+      auto_return: 'approved',
+      statement_descriptor: 'P2TRADER',
+    });
+    url = j.init_point; mpId = j.id;
+  }
+  await db.prepare('UPDATE pedidos SET mp_id=? WHERE id=?').bind(String(mpId), r.id).run();
+  await evento(db, 'pedido_criado', c.id, `#${r.id} ${calc.nome} R$ ${calc.valor} (${modo})`);
+  return url;
+}
+
+// ---------- ativar / estender / reembolsar -----------------------------------------
+async function ativar(db, pedido, dias, pagId, valor) {
+  const t = agora();
+  const p = await lerPrecos(db);
+  const ref = 'pedido:' + pedido.id;
+  const lic = await db.prepare('SELECT * FROM licencas WHERE ref=?').bind(ref).first();
+  if (lic) {
+    // extensao: soma o periodo a partir da validade sem a folga
+    const base = Math.max(lic.expira - p.folga_dias * DIA, t);
+    await db.prepare("UPDATE licencas SET expira=?, status='ativa', atualizado=? WHERE id=?").bind(base + dias * DIA + p.folga_dias * DIA, t, lic.id).run();
+  } else {
+    await db.prepare('INSERT INTO licencas(cliente_id,produtos,expira,origem,ref,obs,criado,atualizado) VALUES(?,?,?,?,?,?,?,?)')
+      .bind(pedido.cliente_id, pedido.produtos, t + (dias + p.folga_dias) * DIA, 'mercadopago', ref, pedido.modo, t, t).run();
+    const erro = await ligarConta(db, pedido.cliente_id, pedido.login, pedido.srv);
+    if (erro) await evento(db, 'conta_conflito', pedido.cliente_id, `pedido #${pedido.id}: ${erro}`);
+  }
+  await db.prepare("UPDATE pedidos SET status='pago', atualizado=? WHERE id=?").bind(t, pedido.id).run();
+  await evento(db, 'pagamento_aprovado', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}, R$ ${valor}, +${dias} dias`);
+}
+
+async function reembolsar(db, pedido, pagId, st) {
+  const t = agora();
+  await db.prepare("UPDATE licencas SET status=?, atualizado=? WHERE ref=?").bind(st === 'charged_back' ? 'estornada' : 'reembolsada', t, 'pedido:' + pedido.id).run();
+  await db.prepare('UPDATE pedidos SET status=?, atualizado=? WHERE id=?').bind(st, t, pedido.id).run();
+  await evento(db, st === 'charged_back' ? 'estorno' : 'reembolso', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}`);
+}
+
+// processa um pagamento do Mercado Pago (avulso ou cobranca de assinatura)
+async function processarPagamento(env, pagId, pedidoHint) {
+  const db = env.DB;
+  const pg = await mp(env, 'GET', '/v1/payments/' + encodeURIComponent(pagId));
+  let pedido = null;
+  const ref = String(pg.external_reference || '');
+  if (/^P\d+$/.test(ref)) pedido = await db.prepare('SELECT * FROM pedidos WHERE id=?').bind(Number(ref.slice(1))).first();
+  if (!pedido && pedidoHint) pedido = pedidoHint;
+  if (!pedido) {
+    const m = await db.prepare('SELECT pedido_id FROM mp_pag WHERE pag_id=?').bind(String(pagId)).first();
+    if (m) pedido = await db.prepare('SELECT * FROM pedidos WHERE id=?').bind(m.pedido_id).first();
+  }
+  if (!pedido) { await evento(db, 'mp_sem_pedido', null, `pagamento ${pagId} ref=${ref}`); return; }
+
+  const antes = await db.prepare('SELECT status FROM mp_pag WHERE pag_id=?').bind(String(pagId)).first();
+  await db.prepare('INSERT INTO mp_pag(pag_id,pedido_id,status,valor,quando) VALUES(?,?,?,?,?) ON CONFLICT(pag_id) DO UPDATE SET status=excluded.status, quando=excluded.quando')
+    .bind(String(pagId), pedido.id, pg.status, pg.transaction_amount ?? null, agora()).run();
+
+  if (pg.status === 'approved' && (!antes || antes.status !== 'approved')) {
+    if (Math.abs(Number(pg.transaction_amount) - pedido.valor) > 0.01)
+      await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pg.transaction_amount}`);
+    const dias = pedido.modo === 'assinatura' ? 30 : pedido.meses === 12 ? 365 : pedido.meses * 30;
+    await ativar(db, pedido, dias, pagId, pg.transaction_amount);
+  } else if (['refunded', 'charged_back'].includes(pg.status) && (!antes || antes.status !== pg.status)) {
+    await reembolsar(db, pedido, pagId, pg.status);
+  } else if (pg.status === 'rejected' && pedido.modo === 'assinatura') {
+    await evento(db, 'cobranca_recusada', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}`);
+  }
+}
+
+// ---------- webhook -------------------------------------------------------------------------
+async function assinaturaOk(req, env, dataId) {
+  if (!env.MP_WEBHOOK_SECRET) return false;
+  const xs = req.headers.get('x-signature') || '', rid = req.headers.get('x-request-id') || '';
+  let ts = '', v1 = '';
+  for (const parte of xs.split(',')) {
+    const [k, v] = parte.split('=').map((x) => x && x.trim());
+    if (k === 'ts') ts = v; else if (k === 'v1') v1 = v;
+  }
+  if (!ts || !v1) return false;
+  let manifest = '';
+  if (dataId) manifest += `id:${String(dataId).toLowerCase()};`;
+  if (rid) manifest += `request-id:${rid};`;
+  manifest += `ts:${ts};`;
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.MP_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const h = hex(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(manifest)));
+  return h === v1;
+}
+
+export async function webhook(req, env, url, ctx) {
+  const db = env.DB;
+  let corpo = {};
+  try { corpo = await req.json(); } catch { /* sem corpo */ }
+  const dataId = url.searchParams.get('data.id') || url.searchParams.get('id') || corpo?.data?.id;
+  const tipo = url.searchParams.get('type') || url.searchParams.get('topic') || corpo?.type || corpo?.topic || '';
+  if (!(await assinaturaOk(req, env, url.searchParams.get('data.id') || (corpo?.data?.id ?? '')))) {
+    await evento(db, 'webhook_recusado', null, `${tipo} ${dataId}`);
+    return new Response('assinatura invalida', { status: 401 });
+  }
+  // responde logo; o processamento continua em segundo plano
+  ctx.waitUntil((async () => {
+    try {
+      if (tipo === 'payment') await processarPagamento(env, dataId);
+      else if (tipo === 'subscription_authorized_payment') {
+        const ap = await mp(env, 'GET', '/authorized_payments/' + encodeURIComponent(dataId));
+        const ped = ap.preapproval_id ? await db.prepare('SELECT * FROM pedidos WHERE mp_id=?').bind(String(ap.preapproval_id)).first() : null;
+        if (ap.payment && ap.payment.id) await processarPagamento(env, ap.payment.id, ped);
+      } else if (tipo === 'subscription_preapproval') {
+        const pa = await mp(env, 'GET', '/preapproval/' + encodeURIComponent(dataId));
+        const ped = await db.prepare('SELECT * FROM pedidos WHERE mp_id=?').bind(String(pa.id)).first();
+        if (ped) {
+          const st = pa.status === 'authorized' ? 'assinatura_ativa' : pa.status === 'cancelled' ? 'assinatura_cancelada' : pa.status === 'paused' ? 'assinatura_pausada' : ped.status;
+          if (st !== ped.status) {
+            await db.prepare('UPDATE pedidos SET status=?, atualizado=? WHERE id=?').bind(st, agora(), ped.id).run();
+            await evento(db, st, ped.cliente_id, `pedido #${ped.id}`);
+          }
+        }
+      }
+    } catch (e) {
+      await evento(db, 'webhook_erro', null, `${tipo} ${dataId}: ${e.message}`);
+    }
+  })());
+  return new Response('ok');
+}

@@ -5,6 +5,8 @@ const SCHEMA = [
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      email TEXT UNIQUE NOT NULL,
      nome TEXT NOT NULL DEFAULT '',
+     cpf TEXT NOT NULL DEFAULT '',
+     teste_usado INTEGER NOT NULL DEFAULT 0,
      obs TEXT NOT NULL DEFAULT '',
      criado INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS contas (
@@ -42,14 +44,44 @@ const SCHEMA = [
      tipo TEXT NOT NULL,
      cliente_id INTEGER,
      detalhe TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS pedidos (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     cliente_id INTEGER NOT NULL,
+     produtos TEXT NOT NULL,
+     modo TEXT NOT NULL,
+     meses INTEGER NOT NULL,
+     valor REAL NOT NULL,
+     login TEXT NOT NULL DEFAULT '',
+     srv TEXT NOT NULL DEFAULT '',
+     mp_id TEXT,
+     status TEXT NOT NULL DEFAULT 'aguardando',
+     criado INTEGER NOT NULL,
+     atualizado INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS mp_pag (
+     pag_id TEXT PRIMARY KEY,
+     pedido_id INTEGER NOT NULL,
+     status TEXT NOT NULL,
+     valor REAL,
+     quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS ix_lic_cli ON licencas(cliente_id)`,
+  `CREATE INDEX IF NOT EXISTS ix_ped_mp ON pedidos(mp_id)`,
   `CREATE INDEX IF NOT EXISTS ix_contas_cli ON contas(cliente_id)`,
+];
+
+// colunas acrescentadas depois da primeira versao (o banco de producao ja existia)
+const COLUNAS = [
+  ['clientes', 'cpf', "TEXT NOT NULL DEFAULT ''"],
+  ['clientes', 'teste_usado', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 let pronto = false;
 export async function garantirBanco(db) {
   if (pronto) return;
   await db.batch(SCHEMA.map((s) => db.prepare(s)));
+  for (const [t, c, def] of COLUNAS) {
+    const { results } = await db.prepare(`PRAGMA table_info(${t})`).all();
+    if (!results.some((r) => r.name === c)) await db.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`).run();
+  }
   pronto = true;
 }
 
