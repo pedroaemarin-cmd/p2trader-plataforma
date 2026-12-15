@@ -28,6 +28,8 @@ async function finalizar(env, req, r, p) {
   const t = r.headers.get('X-P2-Moldura');
   if (t) r = await moldura(env, decodeURIComponent(t), await r.text());
   let out = new Response(r.body, r);
+  // api.p2trader.com.br também responde as páginas do site: fora das APIs, não indexar (conteúdo duplicado)
+  if (new URL(req.url).hostname.startsWith('api.') && !p.startsWith('/v1')) out.headers.set('X-Robots-Tag', 'noindex, nofollow');
   for (const [k, v] of Object.entries(SEGURANCA)) if (!out.headers.has(k)) out.headers.set(k, v);
   // confirmações (onsubmit) do painel e da área do cliente
   if (p.startsWith('/admin') || p.startsWith('/conta')) out.headers.set('Content-Security-Policy', SEGURANCA['Content-Security-Policy'].replace("script-src 'none'", "script-src 'unsafe-inline'"));
@@ -35,7 +37,7 @@ async function finalizar(env, req, r, p) {
   else if (paginaRastreavel(p) && (out.headers.get('Content-Type') || '').includes('text/html')) {
     const cfg = await lerAnalytics(env.DB);
     if (cfg.modo !== 'desligado' && gaAtivo(cfg, await emPrevia(req, env.DB))) {
-      const h = (await out.text()).replace('</head>', `<script src="/assets/p2-consent.js?v=3" defer data-ga="${cfg.id}"${cfg.modo === 'teste' ? ' data-debug="1"' : ''}></script></head>`);
+      const h = (await out.text()).replace('</head>', `<script src="/assets/p2-consent.js?v=4" defer data-ga="${cfg.id}"${cfg.modo === 'teste' ? ' data-debug="1"' : ''}></script></head>`);
       const hd = new Headers(out.headers);
       hd.set('Content-Security-Policy', CSP_GA);
       hd.delete('Content-Length');
