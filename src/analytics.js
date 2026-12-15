@@ -115,18 +115,19 @@ export function exemplosServidor() {
   ];
 }
 
-// revogação vinda do navegador: guarda o client_id revogado e apaga o vínculo dos pedidos
+// revogação vinda do navegador: guarda o client_id revogado e apaga o vínculo dos pedidos.
+// O identificador vem do cookie _ga, do cookie p2rev (revogação pendente) ou do corpo {cid} (nova tentativa).
+// Revogar um identificador qualquer só impede envios ao GA; não dá acesso a nada.
 export async function revogarGA(db, req) {
-  const m = (req.headers.get('Cookie') || '').match(/(?:^|;\s*)_ga=GA\d\.\d\.(\d+\.\d+)/);
-  if (!m) return false;
-  await db.prepare('INSERT INTO ga_revogados(cid,quando) VALUES(?,?) ON CONFLICT(cid) DO UPDATE SET quando=excluded.quando').bind(m[1], agora()).run();
-  const r = await db.prepare("UPDATE pedidos SET ga='' WHERE ga LIKE ?").bind(`%"cid":"${m[1]}"%`).run();
+  let cid = ((req.headers.get('Cookie') || '').match(/(?:^|;\s*)_ga=GA\d\.\d\.(\d+\.\d+)/) || [])[1]
+    || ((req.headers.get('Cookie') || '').match(/(?:^|;\s*)p2rev=(\d+\.\d+)/) || [])[1] || '';
+  if (!cid) { try { const j = await req.json(); if (/^\d{1,20}\.\d{1,20}$/.test(String(j.cid || ''))) cid = String(j.cid); } catch {} }
+  if (!cid) return false;
+  await db.prepare('INSERT INTO ga_revogados(cid,quando) VALUES(?,?) ON CONFLICT(cid) DO UPDATE SET quando=excluded.quando').bind(cid, agora()).run();
+  const r = await db.prepare("UPDATE pedidos SET ga='' WHERE ga LIKE ?").bind(`%"cid":"${cid}"%`).run();
   await evento(db, 'ga_revogado', null, `${r.meta.changes} pedido(s) desvinculado(s)`);
   return true;
 }
-
-export const lerGA = (pedido) => { try { return pedido && pedido.ga ? JSON.parse(pedido.ga) : null; } catch { return null; } };
-
 // itens com o nome comercial do pacote (lido da tabela de preços)
 export async function itensDoPedido(env, pedido) {
   const it = itensGA(pedido);
@@ -136,3 +137,5 @@ export async function itensDoPedido(env, pedido) {
   }
   return it;
 }
+
+export const lerGA = (pedido) => { try { return pedido && pedido.ga ? JSON.parse(pedido.ga) : null; } catch { return null; } };

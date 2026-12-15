@@ -160,10 +160,37 @@
     var b = d.querySelector('button[data-a="pref"]');
     b.textContent = 'Salvar preferências';
   }
+  // ---------- revogação no servidor, com nova tentativa se falhar -------------------------
+  // O servidor precisa saber da revogação para não usar o consentimento antigo guardado nos pedidos.
+  // Se o aviso falhar (sem internet, erro do servidor), o identificador fica num cookie próprio (p2rev, 200 dias)
+  // e o aviso é repetido em toda página do site até o servidor confirmar (HTTP 204).
+  function cidAtual() {
+    var m = document.cookie.match(/(?:^|;\s*)_ga=GA\d\.\d\.(\d+\.\d+)/);
+    return m ? m[1] : '';
+  }
+  function lerPendente() {
+    var m = document.cookie.match(/(?:^|;\s*)p2rev=([0-9.]+)/);
+    return m ? m[1] : '';
+  }
+  function gravarPendente(cid) {
+    var dom = location.hostname.endsWith('p2trader.com.br') ? '; Domain=p2trader.com.br' : '';
+    document.cookie = 'p2rev=' + (cid || '') + '; Path=/; Max-Age=' + (cid ? 200 * 86400 : 0) + '; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '') + dom;
+  }
+  function enviarRevogacao(cid) {
+    try {
+      return fetch('/v1/consentimento', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cid: cid }) })
+        .then(function (r) { return r.status === 204; }).catch(function () { return false; });
+    } catch (e) { return Promise.resolve(false); }
+  }
   function avisarServidor() {
-    // o servidor guarda o identificador revogado e não usa mais o consentimento antigo (pedidos em aberto, reembolsos, renovações)
-    if (!/(?:^|;\s*)_ga=/.test(document.cookie)) return Promise.resolve();
-    try { return fetch('/v1/consentimento', { method: 'POST', credentials: 'same-origin', keepalive: true }).catch(function () {}); } catch (e) { return Promise.resolve(); }
+    var cid = cidAtual() || lerPendente();
+    if (!cid) return Promise.resolve();
+    gravarPendente(cid);   // guarda ANTES de tentar: se a página fechar no meio, a próxima visita repete
+    return enviarRevogacao(cid).then(function (ok) { if (ok) gravarPendente(''); });
+  }
+  function repetirPendente() {
+    var cid = lerPendente();
+    if (cid) enviarRevogacao(cid).then(function (ok) { if (ok) gravarPendente(''); });
   }
   function decidir(aceito) {
     var antes = lerConsent().indexOf(VER + ':a') === 0;
@@ -191,6 +218,7 @@
 
   function inicio() {
     linkRodape();
+    repetirPendente();
     var c = lerConsent();
     if (c.indexOf(VER + ':a') === 0) iniciarGA();
     else if (c.indexOf(VER + ':r') !== 0) banner(false);
