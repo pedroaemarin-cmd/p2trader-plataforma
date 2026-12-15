@@ -130,7 +130,11 @@ async function pgCliente(db, id, msg) {
 ${caixasProdutos()}<div class="row"><label>Dias<input name="dias" type="number" value="30" min="1" style="width:80px"></label>
 <label style="flex-direction:row;gap:6px;color:#edeef2"><input type="checkbox" name="so_demo" value="1"> so conta demo</label><label>Observacao<input name="obs" size="30"></label><button>Nova licenca</button></div></form></div>
 <div class="card"><h2>Aceites dos termos</h2><table><tr><th>Quando</th><th>Tipo</th><th>Versao</th><th>Pedido</th><th>IP</th><th>Condicoes aceitas</th></tr>${ac.map((a) => `<tr><td class="dim">${data(a.quando)}</td><td>${esc(a.tipo)}</td><td>${esc(a.termos)}</td><td>${a.pedido_id ? '#' + a.pedido_id : '-'}</td><td class="mono">${esc(a.ip)}</td><td class="dim" style="white-space:pre-line;font-size:12px">${esc(a.resumo)}</td></tr>`).join('') || '<tr><td colspan=6 class="dim">nenhum aceite</td></tr>'}</table></div>
-<div class="card"><h2>Historico</h2><table>${le || '<tr><td class="dim">sem eventos</td></tr>'}</table></div>`, msg);
+<div class="card"><h2>Historico</h2><table>${le || '<tr><td class="dim">sem eventos</td></tr>'}</table></div>
+<div class="card" style="border-color:#7a3434"><h2 style="color:#ef6b6b">Excluir cliente</h2>
+<p class="dim">Apaga o cadastro, as contas MT5, as licencas (os produtos param em ate 5 minutos) e os pedidos nao pagos. Pagamentos confirmados e os aceites deles ficam no historico de Pedidos, sem o cadastro. Nao da para desfazer.</p>
+<form method="post" action="/admin/acao" class="row" onsubmit="return confirm('Excluir ${esc(c.email)} de vez?')"><input type="hidden" name="acao" value="cli_excluir"><input type="hidden" name="cid" value="${id}">
+<label>Digite o e-mail do cliente para confirmar<input name="confirma" size="32" autocomplete="off" placeholder="${esc(c.email)}"></label><button class="red">Excluir cliente</button></form></div>`, msg);
 }
 
 async function pgVersoes(db, msg) {
@@ -151,7 +155,7 @@ const STPED = { aguardando: 'aguardando pagamento', expirado: 'expirado (nao pag
   assinatura_ativa: 'assinatura ativa', assinatura_cancelada: 'assinatura cancelada', assinatura_pausada: 'assinatura pausada', erro: 'erro ao criar no Mercado Pago' };
 
 async function pgPedidos(db, msg) {
-  const ped = (await db.prepare('SELECT p.*, c.email FROM pedidos p JOIN clientes c ON c.id=p.cliente_id ORDER BY p.id DESC LIMIT 300').all()).results;
+  const ped = (await db.prepare("SELECT p.*, COALESCE(c.email, '(cliente excluido)') email FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id ORDER BY p.id DESC LIMIT 300").all()).results;
   const t = agora(), mes = t - 30 * 86400;
   const pagos = (await db.prepare("SELECT COALESCE(SUM(valor),0) s, COUNT(*) n FROM mp_pag WHERE status='approved' AND quando>?").bind(mes).first());
   const ativos = (await db.prepare("SELECT COUNT(DISTINCT cliente_id) n FROM licencas WHERE status='ativa' AND expira>? AND origem<>'teste'").bind(t).first());
@@ -269,6 +273,25 @@ async function acao(db, f, host = '') {
         await novaConta(db, c.id, login, srv);
       }
       return ir('/admin/cliente?id=' + c.id, 'Acesso liberado.');
+    }
+    case 'cli_excluir': {
+      // apaga cadastro, contas MT5, licencas e links de acesso. Pagamentos confirmados e seus aceites ficam guardados
+      // (obrigacao legal e contabil), sem o cadastro; pedidos nao pagos sao apagados.
+      const c = await db.prepare('SELECT email FROM clientes WHERE id=?').bind(cid).first();
+      if (!c) return ir('/admin', 'ERRO: cliente nao encontrado');
+      if (String(f.get('confirma') || '').trim().toLowerCase() !== c.email) return ir('/admin/cliente?id=' + cid, 'ERRO: digite o e-mail do cliente para confirmar a exclusao.');
+      const pagos = (await db.prepare('SELECT COUNT(*) n FROM pedidos WHERE cliente_id=? AND pago_em IS NOT NULL').bind(cid).first()).n;
+      await db.batch([
+        db.prepare('DELETE FROM aceites WHERE cliente_id=? AND (pedido_id IS NULL OR pedido_id IN (SELECT id FROM pedidos WHERE cliente_id=? AND pago_em IS NULL))').bind(cid, cid),
+        db.prepare('DELETE FROM mp_pag WHERE pedido_id IN (SELECT id FROM pedidos WHERE cliente_id=? AND pago_em IS NULL)').bind(cid),
+        db.prepare('DELETE FROM pedidos WHERE cliente_id=? AND pago_em IS NULL').bind(cid),
+        db.prepare('DELETE FROM licencas WHERE cliente_id=?').bind(cid),
+        db.prepare('DELETE FROM contas WHERE cliente_id=?').bind(cid),
+        db.prepare('DELETE FROM logins WHERE cliente_id=?').bind(cid),
+        db.prepare('DELETE FROM clientes WHERE id=?').bind(cid),
+      ]);
+      await evento(db, 'cliente_excluido', null, `cliente #${cid} ${c.email}` + (pagos ? ` (${pagos} pagamento(s) mantido(s) no historico)` : ''));
+      return ir('/admin', `Cliente ${c.email} excluido.` + (pagos ? ` ${pagos} pagamento(s) ficam no historico de Pedidos.` : ''));
     }
     case 'cli_editar':
       await db.prepare('UPDATE clientes SET nome=?, obs=? WHERE id=?').bind(String(f.get('nome') || ''), String(f.get('obs') || ''), cid).run();
