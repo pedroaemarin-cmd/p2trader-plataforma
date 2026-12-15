@@ -106,16 +106,17 @@ export async function criarCheckout(env, f) {
     });
     url = j.init_point; mpId = j.id;
   } else {
-    const j = await mp(env, 'POST', '/checkout/preferences', {
-      items: [{ id: ref, title: calc.nome, quantity: 1, unit_price: calc.valor, currency_id: 'BRL' }],
-      payer: { email: d.email, name: d.nome },
+    // Checkout Pro pela API de Orders (Pix, boleto ou cartao)
+    const v = calc.valor.toFixed(2);
+    const j = await mp(env, 'POST', '/v1/orders', {
+      type: 'online',
+      processing_mode: 'manual',
+      total_amount: v,
       external_reference: ref,
-      notification_url: BASE + '/v1/mp/webhook',
-      back_urls: { success: BASE + '/obrigado', pending: BASE + '/obrigado', failure: BASE + '/obrigado' },
-      auto_return: 'approved',
-      statement_descriptor: 'P2TRADER',
+      payer: { email: d.email },
+      items: [{ title: calc.nome, unit_price: v, quantity: 1 }],
     });
-    url = j.init_point; mpId = j.id;
+    url = j.checkout_url; mpId = j.id;
   }
   await db.prepare('UPDATE pedidos SET mp_id=? WHERE id=?').bind(String(mpId), r.id).run();
   await evento(db, 'pedido_criado', c.id, `#${r.id} ${calc.nome} R$ ${calc.valor} (${modo})`);
@@ -167,7 +168,8 @@ async function processarPagamento(env, pagId, pedidoHint) {
   await db.prepare('INSERT INTO mp_pag(pag_id,pedido_id,status,valor,quando) VALUES(?,?,?,?,?) ON CONFLICT(pag_id) DO UPDATE SET status=excluded.status, quando=excluded.quando')
     .bind(String(pagId), pedido.id, pg.status, pg.transaction_amount ?? null, agora()).run();
 
-  if (pg.status === 'approved' && (!antes || antes.status !== 'approved')) {
+  // pedidos avulsos sao aprovados pela order (aqui so reembolso/estorno), para nao somar o periodo duas vezes
+  if (pg.status === 'approved' && pedido.modo === 'assinatura' && (!antes || antes.status !== 'approved')) {
     if (Math.abs(Number(pg.transaction_amount) - pedido.valor) > 0.01)
       await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pg.transaction_amount}`);
     const dias = pedido.modo === 'assinatura' ? 30 : pedido.meses === 12 ? 365 : pedido.meses * 30;
@@ -176,6 +178,31 @@ async function processarPagamento(env, pagId, pedidoHint) {
     await reembolsar(db, pedido, pagId, pg.status);
   } else if (pg.status === 'rejected' && pedido.modo === 'assinatura') {
     await evento(db, 'cobranca_recusada', pedido.cliente_id, `pedido #${pedido.id}, pagamento ${pagId}`);
+  }
+}
+
+// processa uma order (pagamento avulso pela API de Orders)
+async function processarOrder(env, orderId) {
+  const db = env.DB;
+  const o = await mp(env, 'GET', '/v1/orders/' + encodeURIComponent(orderId));
+  const ref = String(o.external_reference || '');
+  let pedido = /^P\d+$/.test(ref) ? await db.prepare('SELECT * FROM pedidos WHERE id=?').bind(Number(ref.slice(1))).first() : null;
+  if (!pedido) pedido = await db.prepare('SELECT * FROM pedidos WHERE mp_id=?').bind(String(o.id)).first();
+  if (!pedido) { await evento(db, 'mp_sem_pedido', null, `order ${orderId} ref=${ref}`); return; }
+  const st = o.status === 'refunded' || o.status_detail === 'refunded' ? 'refunded'
+    : o.status_detail === 'charged_back' ? 'charged_back'
+    : o.status === 'processed' && o.status_detail === 'accredited' ? 'approved' : o.status;
+  const chave = 'O' + o.id;
+  const antes = await db.prepare('SELECT status FROM mp_pag WHERE pag_id=?').bind(chave).first();
+  const pago = Number(o.total_paid_amount || o.total_amount || 0);
+  await db.prepare('INSERT INTO mp_pag(pag_id,pedido_id,status,valor,quando) VALUES(?,?,?,?,?) ON CONFLICT(pag_id) DO UPDATE SET status=excluded.status, quando=excluded.quando')
+    .bind(chave, pedido.id, st, pago, agora()).run();
+  if (st === 'approved' && (!antes || antes.status !== 'approved')) {
+    if (Math.abs(pago - pedido.valor) > 0.01) await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pago}`);
+    const dias = pedido.meses === 12 ? 365 : pedido.meses * 30;
+    await ativar(db, pedido, dias, o.id, pago);
+  } else if ((st === 'refunded' || st === 'charged_back') && (!antes || antes.status !== st)) {
+    await reembolsar(db, pedido, o.id, st);
   }
 }
 
@@ -211,7 +238,12 @@ export async function webhook(req, env, url, ctx) {
   // responde logo; o processamento continua em segundo plano
   ctx.waitUntil((async () => {
     try {
-      if (tipo === 'payment') await processarPagamento(env, dataId);
+      if (tipo === 'order') await processarOrder(env, dataId);
+      else if (tipo === 'payment') await processarPagamento(env, dataId);
+      else if (tipo.includes('chargeback')) {
+        const cb = await mp(env, 'GET', '/v1/chargebacks/' + encodeURIComponent(dataId));
+        for (const pg of cb.payments || []) await processarPagamento(env, typeof pg === 'object' ? pg.id : pg);
+      }
       else if (tipo === 'subscription_authorized_payment') {
         const ap = await mp(env, 'GET', '/authorized_payments/' + encodeURIComponent(dataId));
         const ped = ap.preapproval_id ? await db.prepare('SELECT * FROM pedidos WHERE mp_id=?').bind(String(ap.preapproval_id)).first() : null;
