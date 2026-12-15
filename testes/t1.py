@@ -40,7 +40,7 @@ ok('precos: teste 15 dias','15 dias' in t)
 r=requests.get(B+'/precos/revisar?plano=FULL&periodo=anual',headers=HP); ok('revisar Full anual = 999,00','R$ 999,00' in r.text and 'Li e aceito' in r.text)
 r=requests.get(B+'/precos/revisar?plano=AVULSOS&periodo=mensal&p=FLUXO&p=RAIOX',headers=HP); ok('revisar avulsos Fluxo+RaioX = 44,80','R$ 44,80' in r.text)
 r=requests.get(B+'/precos/revisar?plano=AVULSOS&periodo=mensal&'+'&'.join('p='+c for c in ['BOLETA','SUPERDOM','FLUXO','ABSORCAO','GUARDIAO','LIQUIDEZ','REGIOES','ANALISTA','RAIOX']),headers=HP)
-ok('sugere Full quando avulsos passam do Full','Trocar para o Full' in r.text)
+ok('sugere Full quando avulsos passam do Full','id="sugestao-plano"' in r.text and 'Escolher P2 Trader Center Full' in r.text)
 r=requests.get(B+'/precos/revisar?plano=PAC:XYZ&periodo=mensal',headers=HP); ok('pacote inexistente recusado','pacote não encontrado' in r.text)
 r=requests.get(B+'/precos/revisar?plano=FUNDADOR&periodo=anual',headers=HP); ok('fundador anual recusado','só mensal' in r.text)
 cli={'nome':'Maria Teste','email':'maria@teste.com','cpf':'12345678909','login':'5551234','srv':'ClearInvestimentos-DEMO'}

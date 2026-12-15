@@ -56,7 +56,7 @@ import { NOME_FULL } from './email.js';
 const cent = (v) => Math.round(Number(v || 0) * 100);
 
 // escolha: 'FULL' | 'FUNDADOR' | 'PAC:<id>' | 'AVULSOS'; sel: códigos (só para AVULSOS); periodo: 'mensal' | 'anual'
-// devolve {plano, produtos[], meses, valor (reais), nome, fundador, fullMaisBarato}
+// devolve {plano, produtos[], meses, valor (reais), nome, fundador}
 export function calcular(precos, escolha, sel, periodo) {
   const anual = periodo === 'anual';
   if (!['mensal', 'anual'].includes(periodo)) throw new Error('período inválido');
@@ -86,11 +86,29 @@ export function calcular(precos, escolha, sel, periodo) {
     }
     nome = produtos.length === 1 ? nomesProdutos(produtos[0]) : `${produtos.length} ferramentas P2`;
   } else throw new Error('escolha um plano');
-  const fullC = cent(precos.full[k]);
   return {
     plano: escolha, produtos, meses: anual ? 12 : 1, valor: c / 100, nome, fundador,
-    fullMaisBarato: escolha === 'AVULSOS' && fullC > 0 && fullC <= c,
   };
+}
+
+// Plano único mais barato que cobre TODAS as ferramentas escolhidas como avulsas, no mesmo período.
+// Candidatos: Full e pacotes ativos (Fundador fica de fora: tem regras próprias). Só sugere se for estritamente mais barato.
+// Devolve {plano, nome, valor, economia, extras[]} ou null. Tudo em centavos inteiros para não errar arredondamento.
+export function melhorPlano(precos, produtos, periodo) {
+  const k = periodo === 'anual' ? 'a' : 'm';
+  const sel = [...new Set(produtos)];
+  let somaC = 0;
+  for (const c of sel) somaC += cent(precos.produtos[c] && precos.produtos[c][k]);
+  const cands = [];
+  if (cent(precos.full[k]) > 0) cands.push({ plano: 'FULL', nome: NOME_FULL, c: cent(precos.full[k]), inclui: [...CODIGOS] });
+  for (const pc of precos.pacotes) {
+    const pcC = cent(pc[k]);
+    if (pcC > 0 && sel.every((x) => pc.produtos.includes(x))) cands.push({ plano: 'PAC:' + pc.id, nome: pc.nome, c: pcC, inclui: pc.produtos });
+  }
+  cands.sort((a, b) => a.c - b.c || a.inclui.length - b.inclui.length);
+  const m = cands[0];
+  if (!m || !(m.c < somaC)) return null;
+  return { plano: m.plano, nome: m.nome, valor: m.c / 100, economia: (somaC - m.c) / 100, extras: m.inclui.filter((x) => !sel.includes(x)) };
 }
 
 const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');

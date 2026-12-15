@@ -2,7 +2,7 @@
 // Lançamento controlado: site e vendas fechados até o Pedro abrir no painel; a "prévia" libera tudo só no navegador dele.
 import { agora, cfgGet, cfgSet } from './db.js';
 import { hex } from './chave.js';
-import { lerPrecos, calcular, condicoes } from './precos.js';
+import { lerPrecos, calcular, condicoes, melhorPlano } from './precos.js';
 import { escolhaDe, vagasFundador } from './mp.js';
 import { TERMOS_VERSAO } from './db.js';
 import { lerAnalytics } from './analytics.js';
@@ -216,13 +216,22 @@ export async function paginaRevisar(env, form, erro = '') {
   const ocultos = `<input type="hidden" name="plano" value="${esc(calc.plano)}"><input type="hidden" name="periodo" value="${periodo}">${calc.plano === 'AVULSOS' ? calc.produtos.map((c) => `<input type="hidden" name="p" value="${c}">`).join('') : ''}`;
   return moldura(env, 'Revisar pedido', `<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Contratação</span>
 <h1>Revise o seu <span class="gold">pedido.</span></h1>${erro ? `<div class="msg e">Não foi possível continuar: ${esc(erro)}</div>` : ''}
-${calc.fullMaisBarato ? `<div class="msg">O plano Full, com as 10 ferramentas, sai por ${brl(p.full[calc.meses === 12 ? 'a' : 'm'])} por ${per}, igual ou menos que esta seleção. <a class="gold" href="${linkRevisar('FULL', periodo)}">Trocar para o Full</a></div>` : ''}
+${(() => {
+    // sugestão de plano mais barato para a mesma seleção (não troca nada sozinho: o comprador decide)
+    if (calc.plano !== 'AVULSOS') return '';
+    const m = melhorPlano(p, calc.produtos, periodo);
+    if (!m) return '';
+    const n = calc.produtos.length, quais = n === 1 ? 'a ferramenta que você escolheu' : n === 10 ? 'as 10 ferramentas que você escolheu' : `as ${n} ferramentas que você escolheu`;
+    const extras = m.extras.length ? ` Inclui também: ${esc(m.extras.map(nomeProd).join(', '))}.` : '';
+    return `<div class="msg" id="sugestao-plano">O ${m.plano === 'FULL' ? 'plano' : 'pacote'} <b>${esc(m.nome)}</b> inclui ${quais} por <b>${brl(m.valor)}</b> por ${per}. Você economiza <b>${brl(m.economia)}</b> por ${per}.${extras}
+<div class="actions" style="margin-top:10px"><a class="btn primary" href="${linkRevisar(m.plano, periodo)}">Escolher ${esc(m.nome)}</a> <a class="btn ghost" href="#seus-dados">Manter avulsos</a></div></div>`;
+  })()}
 <form method="post" action="/v1/checkout" id="p2-checkout" data-ga="${esc(JSON.stringify({ value: calc.valor, currency: 'BRL', items: [{ item_id: calc.fundador ? 'FUNDADOR' : calc.plano === 'AVULSOS' ? calc.produtos.join('+') : calc.plano.replace('PAC:', ''), item_name: calc.nome, item_category: calc.plano === 'AVULSOS' ? 'ferramentas' : calc.plano === 'FULL' || calc.fundador ? 'full' : 'pacote', item_variant: periodo, price: calc.valor, quantity: 1 }] }))}">${ocultos}
 <div class="bx"><h2>Resumo</h2><table><tr><td><b>${esc(calc.nome)}</b>${calc.produtos.length > 1 ? `<div class="dim small">${esc(calc.produtos.map(nomeProd).join(', '))}</div>` : ''}</td><td class="preco"><b style="font-size:22px">${brl(calc.valor)}</b> <span class="dim">/${per}</span></td></tr></table>
 <p class="dim small" style="margin-top:10px"><a class="gold" href="/precos">Alterar o plano</a></p></div>
 <div class="bx"><h2>Forma de pagamento</h2>${calc.fundador ? `<input type="hidden" name="renova" value="auto"><p>${esc(cA.find((x) => x.startsWith('Pagamento')))}</p>`
     : rec ? opc('unico', cU.find((x) => x.startsWith('Pagamento'))) + opc('auto', cA.find((x) => x.startsWith('Pagamento'))) : `<input type="hidden" name="renova" value="unico"><p>${esc(cU.find((x) => x.startsWith('Pagamento')))}</p>`}</div>
-<div class="bx"><h2>Seus dados</h2>${camposCliente(v)}</div>
+<div class="bx" id="seus-dados"><h2>Seus dados</h2>${camposCliente(v)}</div>
 <div class="bx"><h2>Condições da contratação</h2><ul style="margin:0;padding-left:18px">${comuns.map((x) => `<li style="margin:7px 0">${esc(x)}</li>`).join('')}</ul>
 ${caixaAceite(' e as condições acima')}<button class="full">Ir para o pagamento seguro (Mercado Pago)</button>
 <p class="dim small" style="margin-top:12px">O valor é conferido de novo no servidor. Você recebe uma cópia destas condições por e-mail.</p></div></form></div></section>`,
