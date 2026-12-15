@@ -74,7 +74,8 @@ async function painel(db, c, msg) {
   }).join('');
 
   const baixar = produtos.size
-    ? `<a class="bt" href="/conta/baixar">Baixar meus produtos (.zip)</a>
+    ? `<a class="bt" href="/conta/baixar">Baixar meus produtos (.zip)</a> <a class="bt sec" href="/downloads/guia-instalacao-p2-trader.pdf" target="_blank">Guia de instalação (PDF)</a>
+<p class="dim small" style="margin-top:10px">O guia também vem dentro do zip.</p>
 <ol class="dim" style="margin-top:14px"><li>No MT5, abra <b>Arquivo &gt; Abrir pasta de dados</b> e extraia o zip dentro dessa pasta (ele já tem as pastas MQL5 certas).</li>
 <li>Em <b>Ferramentas &gt; Opções &gt; Expert Advisors</b>, marque "Permitir WebRequest para as URLs listadas" e adicione <b>https://api.p2trader.com.br</b>.</li>
 <li>Reinicie o MT5. No Navegador, em <b>Serviços</b>, clique com o botão direito em <b>P2_Licenca</b> e escolha <b>Iniciar</b>.</li>
@@ -144,13 +145,20 @@ async function acao(env, c, f) {
 }
 
 // ---------- download ----------------------------------------------------------------
-async function baixar(db, c) {
+async function baixar(env, c) {
+  const db = env.DB;
   const { produtos } = await situacao(db, c.id);
   if (!produtos.size) return ir('/conta', 'Não foi possível: você não tem produtos ativos.');
   const { results } = await db.prepare('SELECT caminho, produto, dados FROM arquivos').all();
   const sel = results.filter((r) => r.produto === 'SERVICO' || produtos.has(r.produto));
   if (!sel.some((r) => r.produto !== 'SERVICO')) return ir('/conta', 'Não foi possível: os arquivos ainda não foram publicados. Tente mais tarde.');
-  const z = zip(sel.map((r) => ({ nome: r.caminho, dados: new Uint8Array(r.dados) })));
+  const itens = sel.map((r) => ({ nome: r.caminho, dados: new Uint8Array(r.dados) }));
+  // guia de instalação em PDF na raiz do zip
+  try {
+    const g = await env.ASSETS.fetch(new Request('https://p2trader.com.br/downloads/guia-instalacao-p2-trader.pdf'));
+    if (g.ok) itens.unshift({ nome: 'Guia de Instalacao P2 TRADER.pdf', dados: new Uint8Array(await g.arrayBuffer()) });
+  } catch { /* segue sem o guia */ }
+  const z = zip(itens);
   await evento(db, 'download', c.id, `${sel.length} arquivos`);
   return new Response(z, { headers: { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="P2_TRADER.zip"', 'Cache-Control': 'no-store' } });
 }
@@ -190,7 +198,7 @@ export async function areaCliente(req, env, url) {
   if (p === '/conta/sair') return new Response(null, { status: 303, headers: { Location: '/conta', 'Set-Cookie': 'p2cli=; Path=/; Max-Age=0' } });
   const c = await sessao(req, db);
   if (!c) return pagLogin(url.searchParams.get('m') || '');
-  if (p === '/conta/baixar') return baixar(db, c);
+  if (p === '/conta/baixar') return baixar(env, c);
   if (p === '/conta/acao' && req.method === 'POST') {
     try { return await acao(env, c, await req.formData()); }
     catch (e) { await evento(db, 'erro_cliente', c.id, e.message); return ir('/conta', 'Não foi possível concluir agora. Tente de novo ou fale com o suporte.'); }

@@ -84,7 +84,7 @@ async function rotear(req, env, ctx) {
   if (url.hostname.startsWith('api.') && p === '/') return Response.redirect('https://p2trader.com.br/', 302);
 
   // imagens e fontes sempre podem ser servidas
-  if (p.startsWith('/assets/') || p.startsWith('/fonts/')) return env.ASSETS.fetch(req);
+  if (p.startsWith('/assets/') || p.startsWith('/fonts/') || p.startsWith('/downloads/')) return env.ASSETS.fetch(req);
 
   if (!aberto) return emBreve(env);
   if (p === '/precos' || p === '/comprar') return paginaPrecos(env, { vende });

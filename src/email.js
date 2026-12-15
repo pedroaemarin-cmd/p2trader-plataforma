@@ -53,7 +53,7 @@ export function nomesProdutos(csv) {
 }
 export const diaBR = (t) => new Date(t * 1000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
-const PASSOS = `<ol style="padding-left:18px"><li>Entre na sua área do cliente e baixe os arquivos.</li>
+const PASSOS = `<ol style="padding-left:18px"><li>Entre na sua área do cliente e baixe os arquivos. O guia de instalação em PDF vem dentro do zip.</li>
 <li>No MT5, abra <b>Arquivo &gt; Abrir pasta de dados</b> e extraia o zip dentro dessa pasta.</li>
 <li>Em <b>Ferramentas &gt; Opções &gt; Expert Advisors</b>, marque "Permitir WebRequest" e adicione <b>https://api.p2trader.com.br</b>.</li>
 <li>No Navegador, em <b>Serviços</b>, clique com o botão direito em <b>P2_Licenca</b> e escolha Iniciar.</li></ol>`;
