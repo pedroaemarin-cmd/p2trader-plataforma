@@ -1,7 +1,8 @@
 // Mercado Pago: criar cobranca (assinatura no cartao ou pagamento avulso) e receber os avisos.
 // Segredos: MP_ACCESS_TOKEN (credencial da aplicacao) e MP_WEBHOOK_SECRET (assinatura secreta dos webhooks).
-import { agora, evento } from './db.js';
-import { lerPrecos, calcular } from './precos.js';
+import { agora, evento, TERMOS_VERSAO } from './db.js';
+import { lerPrecos, calcular, condicoes } from './precos.js';
+import { CODIGOS } from './passe.js';
 import { hex } from './chave.js';
 import { enviar, MSG } from './email.js';
 
@@ -35,11 +36,11 @@ export function validarDados(f) {
   const cpf = limpa(f.get('cpf'), 20).replace(/\D/g, '');
   const login = limpa(f.get('login'), 20);
   const srv = limpa(f.get('srv'), 64);
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('e-mail invalido');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('e-mail inválido');
   if (nome.length < 3) throw new Error('informe o nome');
-  if (cpf && cpf.length !== 11 && cpf.length !== 14) throw new Error('CPF/CNPJ invalido');
-  if (!/^\d{3,20}$/.test(login)) throw new Error('numero da conta MT5 invalido');
-  if (!/^[\w.\- ]{3,64}$/.test(srv)) throw new Error('servidor da corretora invalido');
+  if (cpf && cpf.length !== 11 && cpf.length !== 14) throw new Error('CPF/CNPJ inválido');
+  if (!/^\d{3,20}$/.test(login)) throw new Error('número da conta MT5 inválido');
+  if (!/^[\w.\- ]{3,64}$/.test(srv)) throw new Error('servidor da corretora inválido');
   return { email, nome, cpf, login, srv };
 }
 
@@ -61,7 +62,7 @@ async function clienteDe(db, d) {
 // cadastra a conta MT5 no cliente; devolve mensagem de erro ou ''
 export async function ligarConta(db, cid, login, srv) {
   const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
-  if (ja && ja.cliente_id !== cid) return 'essa conta MT5 ja esta cadastrada em outro cliente';
+  if (ja && ja.cliente_id !== cid) return 'essa conta MT5 já está cadastrada em outro cliente';
   if (!ja) {
     await db.prepare('INSERT INTO contas(cliente_id,login,srv,criado) VALUES(?,?,?,?)').bind(cid, login, srv, agora()).run();
     await evento(db, 'conta_cadastrada', cid, `${login} @ ${srv}`);
@@ -69,20 +70,29 @@ export async function ligarConta(db, cid, login, srv) {
   return '';
 }
 
+// ---------- aceite dos termos ---------------------------------------------------------------
+export async function registrarAceite(db, req, cid, pid, tipo, resumo) {
+  await db.prepare('INSERT INTO aceites(quando,cliente_id,pedido_id,tipo,termos,ip,navegador,resumo) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(agora(), cid, pid, tipo, TERMOS_VERSAO, req.headers.get('CF-Connecting-IP') || '', String(req.headers.get('User-Agent') || '').slice(0, 200), String(resumo).slice(0, 4000)).run();
+}
+const exigirAceite = (f) => { if (f.get('aceite') !== '1') throw new Error('para continuar, marque que leu e aceita os termos de uso e a política de privacidade'); };
+
 // ---------- teste gratis -------------------------------------------------------
-export async function criarTeste(env, f) {
+export async function criarTeste(env, f, req) {
   const db = env.DB;
   const d = validarDados(f);
+  exigirAceite(f);
   const p = await lerPrecos(db);
   const c0 = await db.prepare('SELECT teste_usado FROM clientes WHERE email=?').bind(d.email).first();
   const conta0 = await db.prepare('SELECT 1 FROM contas WHERE login=? AND srv=?').bind(d.login, d.srv).first();
-  if ((c0 && c0.teste_usado) || conta0) throw new Error('o teste gratis ja foi usado por esse e-mail ou conta');
+  if ((c0 && c0.teste_usado) || conta0) throw new Error('o teste grátis já foi usado por esse e-mail ou conta');
   const c = await clienteDe(db, d);
   const erro = await ligarConta(db, c.id, d.login, d.srv);
   if (erro) throw new Error(erro);
   const t = agora();
   await db.prepare('INSERT INTO licencas(cliente_id,produtos,expira,so_demo,origem,obs,criado,atualizado) VALUES(?,?,?,?,?,?,?,?)')
-    .bind(c.id, 'TUDO', t + p.teste_dias * DIA, 1, 'teste', 'teste gratis', t, t).run();
+    .bind(c.id, CODIGOS.join(','), t + p.teste_dias * DIA, 1, 'teste', 'teste gratis', t, t).run();
+  await registrarAceite(db, req, c.id, null, 'teste', `Teste grátis de ${p.teste_dias} dias, todas as ferramentas, só em conta demo, sem cobrança. Conta ${d.login} @ ${d.srv}.`);
   await db.prepare('UPDATE clientes SET teste_usado=1 WHERE id=?').bind(c.id).run();
   await evento(db, 'teste_gratis', c.id, `${p.teste_dias} dias, conta ${d.login}`);
   await enviar(env, d.email, ...MSG.teste(d.nome, p.teste_dias, AREA), c.id);
@@ -90,49 +100,85 @@ export async function criarTeste(env, f) {
 }
 
 // ---------- checkout ---------------------------------------------------------------
+// lê a escolha do formulário (página de preços ou revisão)
+export function escolhaDe(f) {
+  const sel = f.getAll('p');
+  const plano = String(f.get('plano') || (sel.length ? 'AVULSOS' : ''));
+  const periodo = f.get('periodo') === 'anual' ? 'anual' : 'mensal';
+  return { plano, sel, periodo };
+}
+
+// vagas de Cliente Fundador ocupadas: pagos (menos reembolsados/estornados) + reservas de até 1 hora aguardando pagamento
+export const SQL_VAGAS = `SELECT COUNT(*) FROM pedidos WHERE fundador=1 AND (
+  (pago_em IS NOT NULL AND status NOT IN ('refunded','charged_back')) OR (status='aguardando' AND criado > ?))`;
+export async function vagasFundador(db, p) {
+  const n = (await db.prepare(SQL_VAGAS.replace('COUNT(*)', 'COUNT(*) n')).bind(agora() - 3600).first()).n;
+  return { usadas: n, livres: Math.max(0, p.fundador.vagas - n) };
+}
+
 // devolve a URL do Mercado Pago para onde o comprador deve ir
-export async function criarCheckout(env, f) {
+export async function criarCheckout(env, f, req) {
   const db = env.DB;
   const d = validarDados(f);
-  const modo = f.get('modo') === 'assinatura' ? 'assinatura' : 'avulso';
-  const meses = Number(f.get('meses')) || 1;
-  const sel = f.getAll('p');
+  const { plano, sel, periodo } = escolhaDe(f);
+  let renova = f.get('renova') === 'auto' ? 'auto' : 'unico';
   if (!d.cpf) throw new Error('informe o CPF (o Mercado Pago exige para Pix e boleto)');
   const precos = await lerPrecos(db);
-  const calc = calcular(precos, sel, meses, modo);
+  const calc = calcular(precos, plano, sel, periodo);
+  if (calc.fundador) renova = 'auto';
+  exigirAceite(f);
+  const modo = renova === 'auto' ? 'assinatura' : 'avulso';
   const c = await clienteDe(db, d);
   const conta = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(d.login, d.srv).first();
-  if (conta && conta.cliente_id !== c.id) throw new Error('essa conta MT5 ja esta cadastrada em outro cliente');
+  if (conta && conta.cliente_id !== c.id) throw new Error('essa conta MT5 já está cadastrada em outro cliente');
   const t = agora();
-  const r = await db.prepare('INSERT INTO pedidos(cliente_id,produtos,modo,meses,valor,login,srv,criado,atualizado) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id')
-    .bind(c.id, calc.produtos.join(','), modo, calc.meses, calc.valor, d.login, d.srv, t, t).first();
-  const ref = 'P' + r.id;
-  let url, mpId;
-  if (modo === 'assinatura') {
-    const j = await mp(env, 'POST', '/preapproval', {
-      reason: calc.nome,
-      external_reference: ref,
-      payer_email: d.email,
-      back_url: BASE + '/obrigado',
-      auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: calc.valor, currency_id: 'BRL' },
-      status: 'pending',
-    });
-    url = j.init_point; mpId = j.id;
+  const campos = [c.id, calc.produtos.join(','), modo, calc.meses, calc.valor, d.login, d.srv, t, t, calc.plano, calc.fundador ? 1 : 0];
+  const ins = 'INSERT INTO pedidos(cliente_id,produtos,modo,meses,valor,login,srv,criado,atualizado,plano,fundador)';
+  let r;
+  if (calc.fundador) {
+    // reserva atômica da vaga: o INSERT só acontece se ainda houver vaga (o D1 executa um comando por vez)
+    r = await db.prepare(`${ins} SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (${SQL_VAGAS}) < ? RETURNING id`).bind(...campos, t - 3600, precos.fundador.vagas).first();
+    if (!r) throw new Error('as vagas de Cliente Fundador estão esgotadas no momento');
   } else {
-    // Checkout Pro pela API de Orders (Pix, boleto ou cartao)
-    const v = calc.valor.toFixed(2);
-    const j = await mp(env, 'POST', '/v1/orders', {
-      type: 'online',
-      processing_mode: 'manual',
-      total_amount: v,
-      external_reference: ref,
-      payer: dadosPagador(d),
-      items: [{ title: calc.nome, unit_price: v, quantity: 1 }],
-    });
-    url = j.checkout_url; mpId = j.id;
+    r = await db.prepare(`${ins} VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id`).bind(...campos).first();
+  }
+  const cond = condicoes(precos, calc, renova);
+  await registrarAceite(db, req, c.id, r.id, 'compra', cond.join('\n'));
+  const ref = 'P' + r.id;
+  const titulo = calc.nome + (calc.meses === 12 ? ' (anual)' : ' (mensal)');
+  let url, mpId;
+  try {
+    if (modo === 'assinatura') {
+      const j = await mp(env, 'POST', '/preapproval', {
+        reason: titulo,
+        external_reference: ref,
+        payer_email: d.email,
+        back_url: BASE + '/obrigado',
+        auto_recurring: { frequency: calc.meses, frequency_type: 'months', transaction_amount: calc.valor, currency_id: 'BRL' },
+        status: 'pending',
+      });
+      url = j.init_point; mpId = j.id;
+    } else {
+      // Checkout Pro pela API de Orders (Pix, boleto ou cartao)
+      const v = calc.valor.toFixed(2);
+      const j = await mp(env, 'POST', '/v1/orders', {
+        type: 'online',
+        processing_mode: 'manual',
+        total_amount: v,
+        external_reference: ref,
+        payer: dadosPagador(d),
+        items: [{ title: titulo, unit_price: v, quantity: 1 }],
+      });
+      url = j.checkout_url; mpId = j.id;
+    }
+  } catch (e) {
+    // libera a vaga/reserva se o Mercado Pago recusar a criação
+    await db.prepare("UPDATE pedidos SET status='erro', atualizado=? WHERE id=?").bind(agora(), r.id).run();
+    throw e;
   }
   await db.prepare('UPDATE pedidos SET mp_id=? WHERE id=?').bind(String(mpId), r.id).run();
-  await evento(db, 'pedido_criado', c.id, `#${r.id} ${calc.nome} R$ ${calc.valor} (${modo})`);
+  await evento(db, 'pedido_criado', c.id, `#${r.id} ${titulo} R$ ${calc.valor} (${modo}${calc.fundador ? ', fundador' : ''})`);
+  await enviar(env, d.email, ...MSG.pedido(r.id, cond), c.id);
   return url;
 }
 
@@ -196,7 +242,7 @@ async function processarPagamento(env, pagId, pedidoHint) {
   if (pg.status === 'approved' && pedido.modo === 'assinatura' && (!antes || antes.status !== 'approved')) {
     if (Math.abs(Number(pg.transaction_amount) - pedido.valor) > 0.01)
       await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pg.transaction_amount}`);
-    const dias = pedido.modo === 'assinatura' ? 30 : pedido.meses === 12 ? 365 : pedido.meses * 30;
+    const dias = pedido.meses === 12 ? 365 : pedido.meses * 30;
     await ativar(env, pedido, dias, pagId, pg.transaction_amount);
   } else if (['refunded', 'charged_back'].includes(pg.status) && (!antes || antes.status !== pg.status)) {
     await reembolsar(env, pedido, pagId, pg.status);

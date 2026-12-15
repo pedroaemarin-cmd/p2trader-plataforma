@@ -75,6 +75,16 @@ const SCHEMA = [
      tamanho INTEGER NOT NULL,
      dados BLOB NOT NULL,
      atualizado INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS aceites (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     quando INTEGER NOT NULL,
+     cliente_id INTEGER,
+     pedido_id INTEGER,
+     tipo TEXT NOT NULL,
+     termos TEXT NOT NULL,
+     ip TEXT NOT NULL DEFAULT '',
+     navegador TEXT NOT NULL DEFAULT '',
+     resumo TEXT NOT NULL DEFAULT '')`,
   `CREATE INDEX IF NOT EXISTS ix_lic_cli ON licencas(cliente_id)`,
   `CREATE INDEX IF NOT EXISTS ix_ped_mp ON pedidos(mp_id)`,
   `CREATE INDEX IF NOT EXISTS ix_contas_cli ON contas(cliente_id)`,
@@ -86,6 +96,9 @@ const COLUNAS = [
   ['clientes', 'teste_usado', 'INTEGER NOT NULL DEFAULT 0'],
   ['licencas', 'avisos', "TEXT NOT NULL DEFAULT ''"],
   ['pedidos', 'pago_em', 'INTEGER'],
+  ['pedidos', 'plano', "TEXT NOT NULL DEFAULT ''"],
+  ['pedidos', 'fundador', 'INTEGER NOT NULL DEFAULT 0'],
+  ['pedidos', 'avisos', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 let pronto = false;
@@ -98,6 +111,9 @@ export async function garantirBanco(db) {
   }
   pronto = true;
 }
+
+// versão dos termos de uso e da política de privacidade mostrada no aceite
+export const TERMOS_VERSAO = '1.0';
 
 export const agora = () => Math.floor(Date.now() / 1000);
 

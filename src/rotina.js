@@ -2,6 +2,9 @@
 import { agora, evento } from './db.js';
 import { lerPrecos } from './precos.js';
 import { enviar, MSG } from './email.js';
+import { mp } from './mp.js';
+
+const AREA = 'https://p2trader.com.br/conta';
 
 const DIA = 86400;
 const RENOVAR = 'https://p2trader.com.br/precos';
@@ -29,5 +32,40 @@ export async function rotinaDiaria(env) {
       await db.prepare('UPDATE licencas SET avisos=? WHERE id=?').bind(avisos + 'fim,', l.id).run();
     }
   }
+  // assinaturas anuais no cartão: aviso 30 dias antes da renovação automática
+  const anuais = (await db.prepare(`SELECT p.*, c.email, l.expira, l.id lid, l.avisos lavisos FROM pedidos p JOIN clientes c ON c.id=p.cliente_id
+      JOIN licencas l ON l.ref='pedido:' || p.id WHERE p.modo='assinatura' AND p.meses=12 AND p.status IN ('pago','assinatura_ativa') AND l.status='ativa'`).all()).results;
+  for (const a of anuais) {
+    const fimPago = a.expira - p.folga_dias * DIA, marca = 'r30@' + fimPago;
+    if (fimPago - t <= 30 * DIA && fimPago > t && !(a.lavisos || '').includes(marca)) {
+      await enviar(env, a.email, ...MSG.renovaAnual(a.produtos, fimPago, a.valor, AREA), a.cliente_id);
+      await db.prepare('UPDATE licencas SET avisos=? WHERE id=?').bind((a.lavisos || '') + marca + ',', a.lid).run();
+    }
+  }
+
+  // Clientes Fundadores: aviso 30 dias antes do fim dos 12 meses e troca para o preço regular do Full
+  const funds = (await db.prepare(`SELECT p.*, c.email FROM pedidos p JOIN clientes c ON c.id=p.cliente_id
+      WHERE p.fundador=1 AND p.modo='assinatura' AND p.status IN ('pago','assinatura_ativa') AND p.pago_em IS NOT NULL`).all()).results;
+  for (const f of funds) {
+    const troca = f.pago_em + (p.fundador.meses * 365 / 12) * DIA;   // data aproximada da 1ª cobrança depois dos 12 meses
+    const regular = p.full.m;
+    if (!(regular > 0)) continue;
+    const av = /f30@(\d+)/.exec(f.avisos);
+    if (t >= troca - 31 * DIA && !av) {
+      await enviar(env, f.email, ...MSG.fundadorFim(troca, regular, AREA), f.cliente_id);
+      await db.prepare('UPDATE pedidos SET avisos=? WHERE id=?').bind(f.avisos + 'f30@' + t + ',', f.id).run();
+      await evento(db, 'fundador_aviso', f.cliente_id, `pedido #${f.id}: preço regular a partir de ${new Date(troca * 1000).toISOString().slice(0, 10)}`);
+    } else if (av && t >= troca - 5 * DIA && t - Number(av[1]) >= 30 * DIA && !f.avisos.includes('fput')) {
+      // só troca o valor depois de 30 dias do aviso (se o aviso atrasou, o cliente fica mais tempo no preço de fundador)
+      try {
+        await mp(env, 'PUT', '/preapproval/' + encodeURIComponent(f.mp_id), { auto_recurring: { transaction_amount: regular, currency_id: 'BRL' } });
+        await db.prepare('UPDATE pedidos SET avisos=?, valor=?, atualizado=? WHERE id=?').bind(f.avisos + 'fput,', regular, t, f.id).run();
+        await evento(db, 'fundador_fim', f.cliente_id, `pedido #${f.id}: assinatura passou para R$ ${regular}`);
+      } catch (e) {
+        await evento(db, 'fundador_erro', f.cliente_id, `pedido #${f.id}: ${e.message} (tenta de novo amanhã)`);
+      }
+    }
+  }
+
   await db.prepare('DELETE FROM logins WHERE expira<?').bind(t - DIA).run();
 }

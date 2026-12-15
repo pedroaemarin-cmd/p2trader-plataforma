@@ -45,6 +45,9 @@ async function situacao(db, cid) {
   for (const l of ativas) for (const p of l.produtos.split(',')) prods.add(p);
   return { lic, ativas, produtos: prods.has('TUDO') ? new Set(['TUDO', ...CODIGOS]) : prods };
 }
+// direito de arrependimento (CDC art. 49): 7 dias do pagamento de cada contratação.
+// Nas assinaturas vale para a contratação (primeira cobrança); renovações automáticas vão pelo atendimento.
+const podeReembolsar = (p, t) => !!p.pago_em && t - p.pago_em <= 7 * DIA && ['pago', 'assinatura_ativa'].includes(p.status);
 const STATUS = { ativa: 'ativa', cancelada: 'cancelada', reembolsada: 'reembolsada', estornada: 'estornada (contestação)' };
 
 async function painel(db, c, msg) {
@@ -52,7 +55,6 @@ async function painel(db, c, msg) {
   const { lic, ativas, produtos } = await situacao(db, c.id);
   const contas = (await db.prepare('SELECT * FROM contas WHERE cliente_id=? AND ativa=1 ORDER BY id').bind(c.id).all()).results;
   const peds = (await db.prepare("SELECT * FROM pedidos WHERE cliente_id=? AND (pago_em IS NOT NULL OR status LIKE 'assinatura%') ORDER BY id DESC").bind(c.id).all()).results;
-  const primeiro = (await db.prepare('SELECT MIN(id) id FROM pedidos WHERE cliente_id=? AND pago_em IS NOT NULL').bind(c.id).first()).id;
   const form = (acao, extra, label, cls = 'sec', conf = '') =>
     `<form method="post" action="/conta/acao" style="display:inline" ${conf ? `onsubmit="return confirm('${conf}')"` : ''}><input type="hidden" name="acao" value="${acao}">${extra}<button class="${cls}">${label}</button></form>`;
 
@@ -63,12 +65,12 @@ async function painel(db, c, msg) {
   const lc = contas.map((a) => `<tr><td><b>${esc(a.login)}</b></td><td>${esc(a.srv)}</td><td class="dim">${a.ultimo_acesso ? 'último contato ' + dia(a.ultimo_acesso) : 'ainda não conectou'}</td>
     <td>${form('conta_rem', `<input type="hidden" name="aid" value="${a.id}">`, 'Remover', 'sec', 'Remover esta conta? Os produtos param de funcionar nela.')}</td></tr>`).join('');
   const lp = peds.map((p) => {
-    const reemb = p.pago_em && p.id === primeiro && t - p.pago_em <= 7 * DIA && ['pago', 'assinatura_ativa'].includes(p.status);
+    const reemb = podeReembolsar(p, t);
     const assin = p.modo === 'assinatura' && ['assinatura_ativa', 'pago'].includes(p.status);
     const acoes = [reemb ? form('reembolso', `<input type="hidden" name="pid" value="${p.id}">`, 'Pedir reembolso', 'red', 'Pedir o reembolso? O valor volta e o acesso é encerrado na hora.') : '',
       assin ? form('cancelar', `<input type="hidden" name="pid" value="${p.id}">`, 'Cancelar assinatura', 'sec', 'Cancelar a assinatura? Não haverá novas cobranças; o acesso vai até o fim do período pago.') : ''].join(' ');
     const st = { pago: 'pago', assinatura_ativa: 'assinatura ativa', assinatura_cancelada: 'assinatura cancelada', assinatura_pausada: 'assinatura pausada', refunded: 'reembolsado', charged_back: 'contestado' }[p.status] || p.status;
-    return `<tr><td>${dia(p.pago_em || p.criado)}</td><td>${esc(nomesProdutos(p.produtos))}</td><td>${p.modo === 'assinatura' ? 'cartão, mensal' : p.meses + (p.meses > 1 ? ' meses' : ' mês')}</td><td>${brl(p.valor)}</td><td>${esc(st)}</td><td>${acoes}</td></tr>`;
+    return `<tr><td>${dia(p.pago_em || p.criado)}</td><td>${esc(nomesProdutos(p.produtos))}</td><td>${p.modo === 'assinatura' ? 'cartão, renova ' + (p.meses === 12 ? 'todo ano' : 'todo mês') : 'pagamento único, ' + (p.meses === 12 ? '12 meses' : p.meses + (p.meses > 1 ? ' meses' : ' mês'))}${p.fundador ? ' (Cliente Fundador)' : ''}</td><td>${brl(p.valor)}</td><td>${esc(st)}</td><td>${acoes}</td></tr>`;
   }).join('');
 
   const baixar = produtos.size
@@ -88,7 +90,7 @@ async function painel(db, c, msg) {
 ${contas.length < MAX_CONTAS ? `<form method="post" action="/conta/acao" class="row" style="margin-top:14px"><input type="hidden" name="acao" value="conta_add">
 <label>Número da conta<input name="login" inputmode="numeric" required size="14"></label><label>Servidor da corretora<input name="srv" required size="26" placeholder="ClearInvestimentos-PRD"></label><button>Adicionar conta</button></form>` : ''}</div>
 <div class="bx"><h2>Pagamentos</h2><table><tr><th>Data</th><th>Produtos</th><th>Forma</th><th>Valor</th><th>Situação</th><th></th></tr>${lp || '<tr><td colspan=6 class="dim">nenhum pagamento</td></tr>'}</table>
-<p class="dim" style="margin-top:10px">Reembolso: até 7 dias depois da primeira compra, direto por aqui.</p></div>`, msg);
+<p class="dim" style="margin-top:10px">Arrependimento: até 7 dias depois de cada contratação, com reembolso integral, direto por aqui. Cobranças de renovação automática: fale com o atendimento.</p></div>`, msg);
 }
 
 // ---------- ações ------------------------------------------------------------------
@@ -126,9 +128,8 @@ async function acao(env, c, f) {
     return ir('/conta', 'Assinatura cancelada. O acesso continua até o fim do período pago.');
   }
   if (a === 'reembolso') {
-    const primeiro = (await db.prepare('SELECT MIN(id) id FROM pedidos WHERE cliente_id=? AND pago_em IS NOT NULL').bind(c.id).first()).id;
-    if (p.id !== primeiro || !p.pago_em || t - p.pago_em > 7 * DIA || !['pago', 'assinatura_ativa'].includes(p.status))
-      return ir('/conta', 'Não foi possível: o reembolso pelo site vale até 7 dias depois da primeira compra.');
+    if (!podeReembolsar(p, t))
+      return ir('/conta', 'Não foi possível: o reembolso pelo site vale até 7 dias depois do pagamento. Fale com o atendimento.');
     if (p.modo === 'assinatura') {
       const pg = await db.prepare("SELECT pag_id FROM mp_pag WHERE pedido_id=? AND status='approved' ORDER BY quando LIMIT 1").bind(p.id).first();
       if (pg) await mp(env, 'POST', `/v1/payments/${encodeURIComponent(pg.pag_id)}/refunds`, {});

@@ -2,7 +2,8 @@
 import { agora, cfgGet, cfgSet, evento } from './db.js';
 import { chaveExiste, gerarChave, importarChave, chavePublica, sementeBackup, hex } from './chave.js';
 import { PRODUTOS, CODIGOS } from './passe.js';
-import { lerPrecos, salvarPrecos } from './precos.js';
+import { lerPrecos, salvarPrecos, TABELA_ATLAS } from './precos.js';
+import { vagasFundador } from './mp.js';
 import { lancamento, salvarLancamento, cookiePrevia, CAMPOS_LEGAIS, lerLegal } from './site.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -103,6 +104,7 @@ async function pgCliente(db, id, msg) {
   const contas = (await db.prepare('SELECT * FROM contas WHERE cliente_id=? ORDER BY id').bind(id).all()).results;
   const lic = (await db.prepare('SELECT * FROM licencas WHERE cliente_id=? ORDER BY id DESC').bind(id).all()).results;
   const ev = (await db.prepare('SELECT * FROM eventos WHERE cliente_id=? ORDER BY id DESC LIMIT 30').bind(id).all()).results;
+  const ac = (await db.prepare('SELECT * FROM aceites WHERE cliente_id=? ORDER BY id DESC LIMIT 20').bind(id).all()).results;
   const btn = (acao, extra, label, cls = 'sec') =>
     `<form method="post" action="/admin/acao" style="display:inline"><input type="hidden" name="acao" value="${acao}"><input type="hidden" name="cid" value="${id}">${extra}<button class="${cls}">${label}</button></form>`;
   const lc = contas.map((a) => `<tr><td class="mono">${esc(a.login)}</td><td>${esc(a.srv)}</td><td>${a.tipo === 'R' ? 'real' : 'demo'}</td>
@@ -127,6 +129,7 @@ async function pgCliente(db, id, msg) {
 <form method="post" action="/admin/acao"><input type="hidden" name="acao" value="lic_nova"><input type="hidden" name="cid" value="${id}">
 ${caixasProdutos()}<div class="row"><label>Dias<input name="dias" type="number" value="30" min="1" style="width:80px"></label>
 <label style="flex-direction:row;gap:6px;color:#edeef2"><input type="checkbox" name="so_demo" value="1"> so conta demo</label><label>Observacao<input name="obs" size="30"></label><button>Nova licenca</button></div></form></div>
+<div class="card"><h2>Aceites dos termos</h2><table><tr><th>Quando</th><th>Tipo</th><th>Versao</th><th>Pedido</th><th>IP</th><th>Condicoes aceitas</th></tr>${ac.map((a) => `<tr><td class="dim">${data(a.quando)}</td><td>${esc(a.tipo)}</td><td>${esc(a.termos)}</td><td>${a.pedido_id ? '#' + a.pedido_id : '-'}</td><td class="mono">${esc(a.ip)}</td><td class="dim" style="white-space:pre-line;font-size:12px">${esc(a.resumo)}</td></tr>`).join('') || '<tr><td colspan=6 class="dim">nenhum aceite</td></tr>'}</table></div>
 <div class="card"><h2>Historico</h2><table>${le || '<tr><td class="dim">sem eventos</td></tr>'}</table></div>`, msg);
 }
 
@@ -145,7 +148,7 @@ async function pgVersoes(db, msg) {
 const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 
 const STPED = { aguardando: 'aguardando pagamento', expirado: 'expirado (nao pago)', pago: 'pago', refunded: 'reembolsado', charged_back: 'contestado',
-  assinatura_ativa: 'assinatura ativa', assinatura_cancelada: 'assinatura cancelada', assinatura_pausada: 'assinatura pausada' };
+  assinatura_ativa: 'assinatura ativa', assinatura_cancelada: 'assinatura cancelada', assinatura_pausada: 'assinatura pausada', erro: 'erro ao criar no Mercado Pago' };
 
 async function pgPedidos(db, msg) {
   const ped = (await db.prepare('SELECT p.*, c.email FROM pedidos p JOIN clientes c ON c.id=p.cliente_id ORDER BY p.id DESC LIMIT 300').all()).results;
@@ -155,7 +158,7 @@ async function pgPedidos(db, msg) {
   const testes = (await db.prepare("SELECT COUNT(DISTINCT cliente_id) n FROM licencas WHERE status='ativa' AND expira>? AND origem='teste'").bind(t).first());
   const cor = (st) => (['pago', 'assinatura_ativa'].includes(st) ? 'ok' : ['refunded', 'charged_back', 'assinatura_cancelada'].includes(st) ? 'bad' : 'dim');
   const l = ped.map((p) => `<tr><td>#${p.id}</td><td class="dim">${data(p.criado)}</td><td><a href="/admin/cliente?id=${p.cliente_id}">${esc(p.email)}</a></td>
-    <td>${esc(p.produtos === 'TUDO' ? 'SUITE' : p.produtos.replace(/,/g, ', '))}</td><td>${p.modo === 'assinatura' ? 'cartao mensal' : p.meses + ' mes(es)'}</td><td>${brl(p.valor)}</td><td class="${cor(p.status)}">${esc(STPED[p.status] || p.status)}</td></tr>`).join('');
+    <td>${esc(p.plano && p.plano !== 'AVULSOS' ? (p.plano === 'FULL' ? 'FULL' : p.plano.replace('PAC:', '')) : p.produtos.replace(/,/g, ', '))}${p.fundador ? ' <span class="ok">FUNDADOR</span>' : ''}</td><td>${p.modo === 'assinatura' ? 'cartao, renova ' + (p.meses === 12 ? 'anual' : 'mensal') : 'unico, ' + (p.meses === 12 ? 'anual' : p.meses + ' mes(es)')}</td><td>${brl(p.valor)}</td><td class="${cor(p.status)}">${esc(STPED[p.status] || p.status)}</td></tr>`).join('');
   return pagina('Pedidos', `<div class="card"><h2>Ultimos 30 dias</h2><div class="row" style="gap:40px">
 <div><div class="dim">Recebido</div><b style="font-size:22px">${brl(pagos.s)}</b> <span class="dim">(${pagos.n} pagamentos)</span></div>
 <div><div class="dim">Clientes pagantes ativos</div><b style="font-size:22px">${ativos.n}</b></div><div><div class="dim">Em teste gratis</div><b style="font-size:22px">${testes.n}</b></div></div></div>
@@ -164,21 +167,28 @@ async function pgPedidos(db, msg) {
 
 async function pgPrecos(db, msg) {
   const p = await lerPrecos(db);
-  const num = (n, v, w = 90) => `<input name="${n}" value="${esc(v)}" inputmode="decimal" style="width:${w}px">`;
-  const linhas = PRODUTOS.map(([c, n]) => `<tr><td>${esc(n)}</td><td>${num('pr_' + c, p.produtos[c] || '')}</td></tr>`).join('');
-  const combos = [0, 1, 2, 3, 4].map((i) => {
-    const c = p.combos[i] || { nome: '', produtos: [], preco: '' };
-    return `<tr><td><input name="cn_${i}" value="${esc(c.nome)}" size="14" placeholder="nome"></td><td><input name="cp_${i}" value="${esc(c.produtos.join(','))}" size="44" placeholder="FLUXO,ABSORCAO,LIQUIDEZ"></td><td>${num('cv_' + i, c.preco || '')}</td></tr>`;
+  const vg = await vagasFundador(db, p);
+  const num = (n, v, w = 90) => `<input name="${n}" value="${v ? esc(v) : ''}" inputmode="decimal" style="width:${w}px">`;
+  const linhas = PRODUTOS.map(([c, n]) => `<tr><td>${esc(n)}</td><td>${num('pm_' + c, p.produtos[c].m)}</td><td>${num('pa_' + c, p.produtos[c].a)}</td></tr>`).join('');
+  const pac = [0, 1, 2, 3, 4, 5].map((i) => {
+    const c = p.pacotes[i] || { id: '', nome: '', desc: '', produtos: [], m: '', a: '' };
+    return `<tr><td><input name="kn_${i}" value="${esc(c.nome)}" size="18" placeholder="nome"><br><input name="kd_${i}" value="${esc(c.desc)}" size="18" placeholder="frase curta"></td>
+<td><input name="kp_${i}" value="${esc(c.produtos.join(','))}" size="34" placeholder="FLUXO,ABSORCAO,LIQUIDEZ"></td><td>${num('km_' + i, c.m)}</td><td>${num('ka_' + i, c.a)}</td></tr>`;
   }).join('');
-  return pagina('Precos', `<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="precos">
-<div class="card"><h2>Preco mensal de cada produto (R$)</h2><p class="dim">Deixe vazio ou 0 para nao vender aquele produto avulso.</p><table>${linhas}
-<tr><td><b>Suite completa</b> (todos, inclusive os futuros)</td><td>${num('suite', p.suite || '')}</td></tr></table></div>
-<div class="card"><h2>Combos</h2><p class="dim">Codigos: ${CODIGOS.join(', ')}</p><table><tr><th>Nome</th><th>Produtos</th><th>R$/mes</th></tr>${combos}</table></div>
-<div class="card"><h2>Descontos e regras</h2><div class="row">
-<label>Monte seu plano, 3+ produtos (%)${num('desc3', p.desc3, 70)}</label><label>5+ produtos (%)${num('desc5', p.desc5, 70)}</label>
-<label>Trimestral (%)${num('tri', p.tri, 70)}</label><label>Anual (%)${num('anual', p.anual, 70)}</label>
-<label>Teste gratis (dias)${num('teste_dias', p.teste_dias, 70)}</label><label>Folga apos vencer (dias)${num('folga_dias', p.folga_dias, 70)}</label></div></div>
-<button>Salvar precos</button> <a href="/comprar" target="_blank" style="margin-left:14px">ver pagina de compra</a></form>`, msg);
+  const vazio = !(p.full.m > 0) && !Object.values(p.produtos).some((x) => x.m > 0);
+  return pagina('Precos', `
+<div class="card"><h2>Proposta do Atlas (especificacao v1.0)</h2><p class="dim">Carrega os 10 produtos (mensal e anual), os 4 pacotes, o Full (R$ 99,90 / R$ 999,00), Fundador (R$ 69,90, 30 vagas, 12 meses, <b>desligado</b>) e teste de 15 dias. Depois confira e ajuste abaixo.</p>
+<form method="post" action="/admin/acao" ${vazio ? '' : `onsubmit="return confirm('Substituir a tabela atual pela proposta do Atlas?')"`}><input type="hidden" name="acao" value="precos_atlas"><button class="sec">Carregar proposta do Atlas</button></form></div>
+<form method="post" action="/admin/acao"><input type="hidden" name="acao" value="precos">
+<div class="card"><h2>Produtos (R$)</h2><p class="dim">Vazio ou 0 = nao vende naquele periodo.</p><table><tr><th>Produto</th><th>Mensal</th><th>Anual</th></tr>${linhas}
+<tr><td><b>P2 Trader Center Full</b> (os 10 produtos)</td><td>${num('fm', p.full.m)}</td><td>${num('fa', p.full.a)}</td></tr></table></div>
+<div class="card"><h2>Pacotes</h2><p class="dim">Codigos: ${CODIGOS.join(', ')}. Linha sem nome ou sem preco e ignorada.</p><table><tr><th>Nome</th><th>Produtos</th><th>Mensal</th><th>Anual</th></tr>${pac}</table></div>
+<div class="card"><h2>Clientes Fundadores</h2><p class="dim">Full mensal no cartao com renovacao automatica. Depois dos meses de fundador, o sistema avisa o cliente 30 dias antes e passa a assinatura para o preco mensal do Full. Vagas ocupadas: <b>${vg.usadas}</b> de ${p.fundador.vagas} (pagos, sem reembolso, + reservas de ate 1 hora).</p>
+<div class="row"><label style="flex-direction:row;gap:6px;color:#edeef2"><input type="checkbox" name="f_ativo" value="1" ${p.fundador.ativo ? 'checked' : ''}> oferta ativa</label>
+<label>Preco mensal${num('f_preco', p.fundador.preco)}</label><label>Vagas${num('f_vagas', p.fundador.vagas, 70)}</label><label>Meses${num('f_meses', p.fundador.meses, 70)}</label></div></div>
+<div class="card"><h2>Regras</h2><div class="row">
+<label>Teste gratis (dias)${num('teste_dias', p.teste_dias, 70)}</label><label>Tolerancia apos vencer (dias)${num('folga_dias', p.folga_dias, 70)}</label></div></div>
+<button>Salvar precos</button> <a href="/precos" target="_blank" style="margin-left:14px">ver pagina de precos</a></form>`, msg);
 }
 
 const PASTAS = { Indicators: 'Indicadores', Experts: 'Experts (robos)', Services: 'Servicos' };
@@ -294,20 +304,29 @@ async function acao(db, f, host = '') {
       await evento(db, 'licenca_' + st, cid, 'licenca ' + f.get('lid'));
       return ir('/admin/cliente?id=' + cid, 'Licenca ' + st + '. Os produtos do cliente param em ate 5 minutos.');
     }
+    case 'precos_atlas': {
+      await salvarPrecos(db, structuredClone(TABELA_ATLAS));
+      await evento(db, 'precos', null, 'tabela carregada da proposta do Atlas v1.0');
+      return ir('/admin/precos', 'Proposta do Atlas carregada. Confira e salve se precisar ajustar.');
+    }
     case 'precos': {
       const n = (k, max = 100000) => { const v = Number(String(f.get(k) || '0').replace(',', '.')); return isFinite(v) && v >= 0 && v <= max ? Math.round(v * 100) / 100 : 0; };
       const p = await lerPrecos(db);
-      for (const c of CODIGOS) p.produtos[c] = n('pr_' + c);
-      p.suite = n('suite');
-      p.combos = [];
-      for (let i = 0; i < 5; i++) {
-        const nome = String(f.get('cn_' + i) || '').trim(), prods = String(f.get('cp_' + i) || '').toUpperCase().split(/[\s,;]+/).filter((x) => CODIGOS.includes(x));
-        if (nome && prods.length && n('cv_' + i) > 0) p.combos.push({ nome, produtos: prods, preco: n('cv_' + i) });
+      for (const c of CODIGOS) p.produtos[c] = { m: n('pm_' + c), a: n('pa_' + c) };
+      p.full = { m: n('fm'), a: n('fa') };
+      const velhos = p.pacotes;
+      p.pacotes = [];
+      for (let i = 0; i < 6; i++) {
+        const nome = String(f.get('kn_' + i) || '').trim().slice(0, 40), prods = String(f.get('kp_' + i) || '').toUpperCase().split(/[\s,;]+/).filter((x) => CODIGOS.includes(x));
+        if (!nome || !prods.length || !(n('km_' + i) > 0 || n('ka_' + i) > 0)) continue;
+        // mantém o id do pacote que já estava nessa linha (pedidos antigos apontam para ele)
+        const id = (velhos[i] && velhos[i].nome === nome ? velhos[i].id : nome.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16)) || 'PAC' + i;
+        p.pacotes.push({ id, nome, desc: String(f.get('kd_' + i) || '').trim().slice(0, 60), produtos: [...new Set(prods)], m: n('km_' + i), a: n('ka_' + i) });
       }
-      p.desc3 = n('desc3', 90); p.desc5 = n('desc5', 90); p.tri = n('tri', 90); p.anual = n('anual', 90);
+      p.fundador = { ativo: f.get('f_ativo') === '1', preco: n('f_preco'), vagas: Math.round(n('f_vagas', 10000)), meses: Math.max(1, Math.round(n('f_meses', 60))) };
       p.teste_dias = Math.max(1, Math.round(n('teste_dias', 60))); p.folga_dias = Math.round(n('folga_dias', 30));
       await salvarPrecos(db, p);
-      await evento(db, 'precos', null, 'tabela de precos atualizada');
+      await evento(db, 'precos', null, 'tabela de precos atualizada' + (p.fundador.ativo ? ' (fundador ATIVO)' : ''));
       return ir('/admin/precos', 'Precos salvos.');
     }
     case 'arq_add': {

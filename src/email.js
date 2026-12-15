@@ -1,5 +1,6 @@
 // E-mails automaticos (Resend). Segredo: RESEND_API_KEY. Sem a chave, so registra no historico.
 import { evento } from './db.js';
+import { CODIGOS } from './passe.js';
 
 const SITE = 'https://p2trader.com.br';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -40,11 +41,16 @@ export async function enviar(env, para, assunto, titulo, corpoHtml, clienteId) {
 }
 
 const NOMES = {
-  FLUXO: 'P2 Fluxo + Saldo de Agressão', GUARDIAO: 'P2 Guardião', SUPERDOM: 'P2 Super DOM', BOLETA: 'Boleta Gradiente',
-  RAIOX: 'Raio-X do Dia', LIQUIDEZ: 'Mapa de Liquidez', ABSORCAO: 'Absorção e Iceberg', TERMOMETRO: 'Termômetro',
-  ANALISTA: 'Analista Comportamental', AJUSTE: 'Painel de Ajuste e Vencimento', REGIOES: 'Mapa de Regiões', TUDO: 'Suíte completa P2 TRADER',
+  FLUXO: 'P2 Fluxo + Saldo de Agressão', GUARDIAO: 'P2 Guardião', SUPERDOM: 'P2 Super DOM', BOLETA: 'P2 Boleta Gradiente',
+  RAIOX: 'P2 Raio-X do Dia', LIQUIDEZ: 'P2 Mapa de Liquidez', ABSORCAO: 'P2 Absorção e Iceberg', TERMOMETRO: 'P2 Termômetro',
+  ANALISTA: 'P2 Analista Comportamental', REGIOES: 'P2 Mapa de Regiões', TUDO: 'Todas as ferramentas P2',
 };
-export const nomesProdutos = (csv) => String(csv).split(',').map((c) => NOMES[c] || c).join(', ');
+export const NOME_FULL = 'P2 Trader Center Full';
+export function nomesProdutos(csv) {
+  const l = String(csv).split(',');
+  if (CODIGOS.every((c) => l.includes(c))) return NOME_FULL;
+  return l.map((c) => NOMES[c] || c).join(', ');
+}
 export const diaBR = (t) => new Date(t * 1000).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
 const PASSOS = `<ol style="padding-left:18px"><li>Entre na sua área do cliente e baixe os arquivos.</li>
@@ -70,6 +76,14 @@ export const MSG = {
     `<b>${esc(nomesProdutos(prods))}</b> vence em <b>${diaBR(ate)}</b>. Para não parar no meio do pregão, renove pelo site.${botao(url, 'Renovar agora')}`],
   venceu: (prods, url) => ['Seu acesso venceu - P2 TRADER', 'Acesso encerrado',
     `O acesso a <b>${esc(nomesProdutos(prods))}</b> venceu e os produtos foram bloqueados. Quando quiser voltar, é só renovar.${botao(url, 'Renovar')}`],
+  pedido: (id, cond) => [`Pedido #${id} recebido - P2 TRADER`, `Recebemos seu pedido #${id}`,
+    `Estas são as condições que você aceitou (termos de uso e política de privacidade versão 1.0, disponíveis em ${SITE}/termos e ${SITE}/privacidade):
+<ul style="padding-left:18px">${cond.map((x) => `<li style="margin:6px 0">${esc(x)}</li>`).join('')}</ul>
+O acesso é liberado assim que o Mercado Pago confirmar o pagamento. Se você não concluiu o pagamento, nada é cobrado e o pedido expira em 24 horas.`],
+  renovaAnual: (prods, quando, valor, url) => ['Sua assinatura anual renova em 30 dias - P2 TRADER', 'Aviso de renovação anual',
+    `Sua assinatura anual de <b>${esc(nomesProdutos(prods))}</b> será renovada automaticamente por volta de <b>${diaBR(quando)}</b>, no valor de <b>R$ ${Number(valor).toFixed(2).replace('.', ',')}</b> no cartão cadastrado. Se não quiser renovar, cancele na área do cliente antes dessa data.${botao(url, 'Abrir área do cliente')}`],
+  fundadorFim: (quando, valor, url) => ['Sua condição de Cliente Fundador termina em breve - P2 TRADER', 'Fim da condição de Cliente Fundador',
+    `Seus 12 meses com o preço de Cliente Fundador terminam em breve. A partir da cobrança de <b>${diaBR(quando)}</b> (aproximadamente), a mensalidade passa para o preço regular do plano Full: <b>R$ ${Number(valor).toFixed(2).replace('.', ',')}</b>. Se não quiser continuar, cancele na área do cliente antes dessa data, sem multa.${botao(url, 'Abrir área do cliente')}`],
   cancelada: (ate) => ['Assinatura cancelada - P2 TRADER', 'Assinatura cancelada',
     `Sua assinatura foi cancelada e não haverá novas cobranças. O acesso continua até <b>${diaBR(ate)}</b>.`],
 };

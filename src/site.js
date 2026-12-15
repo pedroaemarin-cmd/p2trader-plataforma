@@ -2,7 +2,9 @@
 // Lançamento controlado: site e vendas fechados até o Pedro abrir no painel; a "prévia" libera tudo só no navegador dele.
 import { agora, cfgGet, cfgSet } from './db.js';
 import { hex } from './chave.js';
-import { lerPrecos } from './precos.js';
+import { lerPrecos, calcular, condicoes } from './precos.js';
+import { escolhaDe, vagasFundador } from './mp.js';
+import { TERMOS_VERSAO } from './db.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
@@ -100,60 +102,98 @@ const camposCliente = (v = {}) => `<div class="row"><label>Nome completo<input n
 <datalist id="srvs"><option value="ClearInvestimentos-PRD"><option value="ClearInvestimentos-DEMO"></datalist>
 <p class="dim small">O número da conta e o servidor aparecem no MetaTrader 5 em Arquivo &gt; Abrir uma conta. A licença fica ligada a essa conta; dá para trocar depois na área do cliente.</p>`;
 
-// erro: texto; form: FormData do envio anterior (mantém o que a pessoa digitou); vende: vendas abertas (ou prévia)
+const caixaAceite = (extra = '') => `<label class="small" style="flex-direction:row;align-items:flex-start;color:var(--ink);margin-top:14px"><input type="checkbox" name="aceite" value="1" required>
+<span>Li e aceito os <a class="gold" href="/termos" target="_blank">Termos de uso</a> e a <a class="gold" href="/privacidade" target="_blank">Política de privacidade</a> (versão ${TERMOS_VERSAO})${extra}.</span></label>`;
+
+const nomeProd = (c) => (CATALOGO.find((k) => k[0] === c) || [c, c])[1];
+const linkRevisar = (plano, periodo) => `/precos/revisar?plano=${encodeURIComponent(plano)}&periodo=${periodo}`;
+const h2 = (t) => `<h2 style="font-size:clamp(28px,3.5vw,40px);color:var(--ink);text-transform:none;letter-spacing:-.04em;margin:8px 0 10px">${t}</h2>`;
+
+// erro: texto; form: FormData do envio anterior; vende: vendas abertas (ou prévia)
 export async function paginaPrecos(env, { erro = '', form = null, vende = false } = {}) {
   const p = await lerPrecos(env.DB);
-  const v = form ? Object.fromEntries(['nome', 'email', 'cpf', 'login', 'srv', 'modo', 'meses'].map((k) => [k, form.get(k) || ''])) : {};
+  const v = form ? Object.fromEntries(['nome', 'email', 'cpf', 'login', 'srv'].map((k) => [k, form.get(k) || ''])) : {};
   const marc = new Set(form ? form.getAll('p') : []);
-  const ck = (c) => (marc.has(c) ? 'checked' : '');
-  const sel = (n, val, txt, padrao) => `<option value="${val}" ${(v[n] || padrao) === val ? 'selected' : ''}>${txt}</option>`;
-  const anualSuite = p.suite * 12 * (1 - p.anual / 100);
-  const itens = CATALOGO.filter(([c]) => p.produtos[c] > 0);
-  const caixa = (val) => (vende ? `<input type="checkbox" name="p" value="${val}" ${ck(val)}>` : '');
+  const vagas = p.fundador.ativo ? await vagasFundador(env.DB, p) : null;
+  const botoes = (plano, m, a) => (vende ? `<div class="actions" style="margin-top:14px">${m > 0 ? `<a class="btn primary" href="${linkRevisar(plano, 'mensal')}">Mensal →</a>` : ''}${a > 0 ? `<a class="btn ghost" href="${linkRevisar(plano, 'anual')}">Anual →</a>` : ''}</div>` : '');
+  const anualTxt = (m, a) => (a > 0 ? `<li>Anual: ${brl(a)}${m > 0 && a < m * 12 ? ` (economia de ${brl(m * 12 - a)} sobre 12 mensalidades)` : ''}</li>` : '');
+  const itens = CATALOGO.filter(([c]) => p.produtos[c].m > 0 || p.produtos[c].a > 0);
+  const somaM = itens.reduce((s, [c]) => s + p.produtos[c].m, 0);
 
-  const cards = `<div class="plans">
-${p.suite > 0 ? `<article class="plan full"><span class="eyebrow">Suíte completa</span><h3>P2 Full</h3><div class="price">${brl(p.suite)} <small>/mês</small></div>
-<p>As 10 ferramentas, incluindo o Saldo de Agressão no P2 Fluxo, e as que forem lançadas depois.</p>
-<ul class="checklist"><li>Anual: ${brl(anualSuite)} (${p.anual}% de desconto)</li><li>Até 2 contas MT5 ao mesmo tempo</li></ul>
-<a class="btn primary" href="${vende ? '#comprar' : '#teste'}">${vende ? 'Assinar' : 'Teste grátis'} →</a></article>` : ''}
-<article class="plan"><span class="eyebrow">Monte seu plano</span><h3>Só o que você usa</h3><div class="price">${itens.length ? brl(Math.min(...itens.map(([c]) => p.produtos[c]))) : '-'} <small>/mês, a partir de</small></div>
-<p>Escolha as ferramentas na tabela abaixo.</p><ul class="checklist"><li>${p.desc3}% de desconto com 3 ou mais</li><li>${p.desc5}% de desconto com 5 ou mais</li></ul></article>
-<article class="plan"><span class="eyebrow">Teste grátis</span><h3>${p.teste_dias} dias</h3><div class="price">R$ 0 <small>sem cartão</small></div>
-<p>Todas as ferramentas em conta demo, para conhecer antes de contratar.</p><ul class="checklist"><li>Só em conta de demonstração</li><li>Um teste por pessoa e por conta</li></ul>
-<a class="btn ghost" href="#teste">Liberar teste →</a></article></div>
-${p.combos.length ? `<div class="plans" style="margin-top:16px">${p.combos.map((c, i) => `<article class="plan"><span class="eyebrow">Combo</span><h3>${esc(c.nome)}</h3><div class="price">${brl(c.preco)} <small>/mês</small></div>
-<p>${esc(c.produtos.map((x) => (CATALOGO.find((k) => k[0] === x) || [x, x])[1]).join(', '))}</p>${vende ? `<label class="dim small" style="margin-top:10px;flex-direction:row"><input type="checkbox" name="p" value="COMBO:${i}" form="fcompra" ${ck('COMBO:' + i)}> escolher este combo</label>` : ''}</article>`).join('')}</div>` : ''}`;
+  const full = p.full.m > 0 || p.full.a > 0 ? `<article class="plan full"><span class="eyebrow">Oferta principal</span><h3>P2 Trader Center Full</h3><div class="price">${brl(p.full.m)} <small>/mês</small></div>
+<p>As 10 ferramentas, incluindo o Saldo de Agressão no P2 Fluxo.</p><ul class="checklist">${anualTxt(p.full.m, p.full.a)}${somaM > p.full.m ? `<li>Separadas, as 10 custam ${brl(somaM)}/mês</li>` : ''}<li>Até 2 contas MT5 ao mesmo tempo</li></ul>${botoes('FULL', p.full.m, p.full.a)}</article>` : '';
+  const fund = vagas ? `<article class="plan"><span class="eyebrow">Clientes Fundadores</span><h3>Full de lançamento</h3><div class="price">${brl(p.fundador.preco)} <small>/mês</small></div>
+<p>As 10 ferramentas pelo preço de fundador nas ${p.fundador.meses} primeiras mensalidades seguidas, no cartão com renovação automática. Depois, preço regular do Full, com aviso 30 dias antes.</p>
+<ul class="checklist"><li>${vagas.livres ? `${vagas.livres} de ${p.fundador.vagas} vagas disponíveis` : 'Vagas esgotadas'}</li><li>Sem fidelidade: cancele quando quiser</li></ul>
+${vende && vagas.livres ? `<div class="actions" style="margin-top:14px"><a class="btn primary" href="${linkRevisar('FUNDADOR', 'mensal')}">Quero ser fundador →</a></div>` : ''}</article>` : '';
+  const teste = `<article class="plan"><span class="eyebrow">Teste grátis</span><h3>${p.teste_dias} dias</h3><div class="price">R$ 0 <small>sem cartão</small></div>
+<p>As 10 ferramentas em conta demo, para conhecer antes de contratar.</p><ul class="checklist"><li>Só em conta de demonstração</li><li>Sem cobrança ao terminar</li></ul><a class="btn ghost" href="#teste">Liberar teste →</a></article>`;
 
-  const tabela = `<div class="tablewrap"><table><thead><tr><th>Ferramenta</th><th class="cat">Categoria</th><th class="preco">Mensalidade</th></tr></thead><tbody>
-${p.suite > 0 && vende ? `<tr><td><label style="flex-direction:row;color:var(--ink)">${caixa('TUDO')}<b>P2 Full - suíte completa</b></label></td><td class="cat"></td><td class="preco">${brl(p.suite)}/mês</td></tr>` : ''}
-${itens.map(([c, n, url, cat]) => `<tr><td><label style="flex-direction:row;color:var(--ink)">${caixa(c)}<a href="${url}">${esc(n)}</a></label></td><td class="cat">${esc(cat)}</td><td class="preco">${brl(p.produtos[c])}/mês</td></tr>`).join('')}
+  const pacotes = p.pacotes.filter((x) => x.m > 0 || x.a > 0);
+  const secPac = pacotes.length ? `<section class="section alt"><div class="wrap"><span class="eyebrow">Pacotes</span>${h2('Ferramentas que trabalham juntas.')}
+<div class="plans">${pacotes.map((x) => `<article class="plan"><span class="eyebrow">${esc(x.desc || 'Pacote')}</span><h3>${esc(x.nome)}</h3><div class="price">${brl(x.m)} <small>/mês</small></div>
+<p>${esc(x.produtos.map(nomeProd).join(', '))}</p><ul class="checklist">${anualTxt(x.m, x.a)}</ul>${botoes('PAC:' + x.id, x.m, x.a)}</article>`).join('')}</div></div></section>` : '';
+
+  const tabela = `<div class="tablewrap"><table><thead><tr><th>Ferramenta</th><th class="cat">Categoria</th><th class="preco">Mensal</th><th class="preco">Anual</th></tr></thead><tbody>
+${itens.map(([c, n, url, cat]) => `<tr><td><label style="flex-direction:row;color:var(--ink)">${vende ? `<input type="checkbox" name="p" value="${c}" ${marc.has(c) ? 'checked' : ''}>` : ''}<a href="${url}">${esc(n)}</a></label></td><td class="cat">${esc(cat)}</td><td class="preco">${brl(p.produtos[c].m)}</td><td class="preco">${p.produtos[c].a > 0 ? brl(p.produtos[c].a) : '-'}</td></tr>`).join('')}
 </tbody></table></div>`;
+  const avulsos = itens.length ? (vende ? `<form method="get" action="/precos/revisar" class="bx"><input type="hidden" name="plano" value="AVULSOS">${tabela}
+<p class="tot">Saldo de Agressão vem junto com o P2 Fluxo. Se a soma passar do valor do Full ou de um pacote, vale mais escolher o plano.</p>
+<div class="row"><label>Período<select name="periodo"><option value="mensal">Mensal</option><option value="anual">Anual</option></select></label><button>Continuar →</button></div></form>`
+    : `<div class="bx">${tabela}<p class="dim small">A contratação pelo site abre em breve.</p></div>`) : '';
 
-  const compra = vende ? `<form method="post" action="/v1/checkout" id="fcompra" class="bx">${tabela}
-<p class="tot">Saldo de Agressão vem junto com o P2 Fluxo. Se a soma passar do valor do P2 Full, escolha o P2 Full.</p>
-<div class="row"><label>Forma de pagamento<select name="modo">${sel('modo', 'avulso', 'Pix, boleto ou cartão - pagar o período', 'avulso')}${sel('modo', 'assinatura', 'Cartão de crédito - renova sozinho todo mês', 'avulso')}</select></label>
-<label>Período (Pix, boleto ou cartão avulso)<select name="meses">${sel('meses', '1', '1 mês', '1')}${sel('meses', '3', `3 meses (${p.tri}% de desconto)`, '1')}${sel('meses', '12', `12 meses (${p.anual}% de desconto)`, '1')}</select></label></div>
-${camposCliente(v)}<button class="full">Ir para o pagamento seguro (Mercado Pago)</button>
-<p class="dim small" style="margin-top:12px">Ao continuar, você concorda com os <a class="gold" href="/termos">termos de uso</a> e a <a class="gold" href="/privacidade">política de privacidade</a>. Arrependimento: reembolso integral em até 7 dias da compra.</p></form>`
-    : `<div class="bx">${tabela}<p class="dim small">A contratação pelo site abre em breve.</p></div>`;
-
-  const teste = vende ? `<form method="post" action="/v1/teste" class="bx">${camposCliente()}<button class="full">Liberar teste grátis</button>
-<p class="dim small" style="margin-top:12px">Teste de ${p.teste_dias} dias com todas as ferramentas, só em conta demo. Você recebe o passo a passo no e-mail.</p></form>`
+  const formTeste = vende ? `<form method="post" action="/v1/teste" class="bx">${camposCliente(v)}${caixaAceite()}<button class="full">Liberar teste grátis</button>
+<p class="dim small" style="margin-top:12px">Teste de ${p.teste_dias} dias com as 10 ferramentas, só em conta demo, sem cartão e sem cobrança ao terminar. Um teste por pessoa e por conta. Você recebe o passo a passo no e-mail.</p></form>`
     : '<div class="bx"><p class="dim">O teste grátis abre junto com o site.</p></div>';
 
   return moldura(env, 'Planos e preços', `<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Planos</span>
-<h1>Escolha o seu <span class="gold">P2.</span></h1><p class="lead">Contrate só o que faz sentido para a sua rotina, ou a suíte completa.</p>
+<h1>Escolha o seu <span class="gold">P2.</span></h1><p class="lead">Contrate só o que faz sentido para a sua rotina, um pacote ou a suíte completa. Mensal ou anual.</p>
 ${erro ? `<div class="msg e">Não foi possível continuar: ${esc(erro)}</div>` : ''}</div></section>
-<section class="section" style="padding-top:20px"><div class="wrap">${cards}</div></section>
-<section class="section alt" id="comprar"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Monte seu plano</span><h2 style="font-size:clamp(28px,3.5vw,40px);color:var(--ink);text-transform:none;letter-spacing:-.04em;margin:8px 0 10px">Preços por ferramenta</h2>${compra}</div></section>
-<section class="section" id="teste"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Conheça antes de contratar</span><h2 style="font-size:clamp(28px,3.5vw,40px);color:var(--ink);text-transform:none;letter-spacing:-.04em;margin:8px 0 10px">Teste grátis.</h2>${teste}</div></section>
-<section class="section alt"><div class="wrap faq"><span class="eyebrow">Informações comerciais</span><h2>Perguntas sobre os planos</h2>
-<details><summary>Como funciona a renovação?</summary><p>No cartão de crédito com renovação automática, a cobrança é mensal até você cancelar. No Pix, boleto ou cartão avulso, você paga o período escolhido (1, 3 ou 12 meses) e recebe um aviso por e-mail 5 dias antes de vencer. Depois do vencimento há ${p.folga_dias} dias de tolerância antes do bloqueio.</p></details>
-<details><summary>Como cancelo ou peço reembolso?</summary><p>Pela área do cliente. O cancelamento da assinatura interrompe as próximas cobranças e o acesso segue até o fim do período pago. Você pode desistir em até 7 dias da compra, com reembolso integral: na primeira compra, direto pela área do cliente; nas demais, pelo atendimento. O acesso é encerrado no reembolso.</p></details>
+<section class="section" style="padding-top:20px"><div class="wrap"><div class="plans">${full}${fund}${teste}</div></div></section>
+${secPac}
+${itens.length ? `<section class="section" id="comprar"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Monte seu plano</span>${h2('Preços por ferramenta')}${avulsos}</div></section>` : ''}
+<section class="section alt" id="teste"><div class="wrap p2app" style="padding:0"><span class="eyebrow">Conheça antes de contratar</span>${h2('Teste grátis.')}${formTeste}</div></section>
+<section class="section"><div class="wrap faq"><span class="eyebrow">Informações comerciais</span><h2>Perguntas sobre os planos</h2>
+<details><summary>Como funciona a renovação?</summary><p>Você escolhe na hora de pagar. No cartão de crédito com renovação automática, a cobrança se repete a cada mês ou a cada ano, no mesmo valor, até você cancelar; no anual, avisamos por e-mail 30 dias antes. No pagamento único (Pix, boleto ou cartão), você paga o período e recebe um aviso 5 dias antes de vencer. Depois do vencimento há ${p.folga_dias} dias de tolerância antes do bloqueio.</p></details>
+<details><summary>Como cancelo ou peço reembolso?</summary><p>Pela área do cliente, sem multa. O cancelamento interrompe as próximas cobranças e o acesso segue até o fim do período pago. Você pode desistir em até 7 dias depois do pagamento, com reembolso integral, direto pela área do cliente. O acesso é encerrado no reembolso.</p></details>
 <details><summary>Em quantas contas posso usar?</summary><p>Em até 2 contas MetaTrader 5 ao mesmo tempo (por exemplo, uma real e uma demo). Você troca as contas pela área do cliente.</p></details>
 <details><summary>Preciso de internet o tempo todo?</summary><p>O MT5 confere a licença pela internet a cada 5 minutos. Se a conexão cair, as ferramentas seguem funcionando por até 72 horas.</p></details>
+<details><summary>O que acontece com minhas posições se a licença vencer?</summary><p>As ferramentas bloqueiam novas entradas. Na Boleta e no Super DOM, os comandos de zerar a posição e cancelar ordens continuam disponíveis, e a Boleta continua gerenciando a grade das posições já abertas. O vencimento não zera posições automaticamente: acompanhe sempre suas operações também pela corretora.</p></details>
+<details><summary>Produtos lançados depois entram no Full?</summary><p>Não necessariamente. O Full inclui as 10 ferramentas listadas nesta página e as atualizações delas durante a assinatura.</p></details>
 <details><summary>O teste garante que terei lucro?</summary><p>Não. O teste permite conhecer as funcionalidades e não demonstra resultados futuros de negociação.</p></details></div></section>`,
   'Planos, preços e teste grátis das ferramentas P2 para MetaTrader 5.');
+}
+
+// revisão do pedido: resumo, forma de pagamento, dados e aceite expresso dos termos antes de ir ao Mercado Pago
+export async function paginaRevisar(env, form, erro = '') {
+  const p = await lerPrecos(env.DB);
+  const { plano, sel, periodo } = escolhaDe(form);
+  let calc;
+  try { calc = calcular(p, plano, sel, periodo); } catch (e) { return paginaPrecos(env, { erro: e.message, form, vende: true }); }
+  if (calc.fundador) {
+    const vg = await vagasFundador(env.DB, p);
+    if (!vg.livres) return paginaPrecos(env, { erro: 'as vagas de Cliente Fundador estão esgotadas no momento', vende: true });
+  }
+  const v = Object.fromEntries(['nome', 'email', 'cpf', 'login', 'srv'].map((k) => [k, form.get(k) || '']));
+  const renova = calc.fundador ? 'auto' : form.get('renova') === 'auto' ? 'auto' : 'unico';
+  const cA = condicoes(p, calc, 'auto'), cU = condicoes(p, calc, 'unico');
+  const comuns = cA.filter((x) => !x.startsWith('Pagamento'));
+  const opc = (val, txt) => `<label style="flex-direction:row;align-items:flex-start;color:var(--ink);margin:8px 0"><input type="radio" name="renova" value="${val}" ${renova === val ? 'checked' : ''} required><span>${esc(txt)}</span></label>`;
+  const per = calc.meses === 12 ? 'ano' : 'mês';
+  const ocultos = `<input type="hidden" name="plano" value="${esc(calc.plano)}"><input type="hidden" name="periodo" value="${periodo}">${calc.plano === 'AVULSOS' ? calc.produtos.map((c) => `<input type="hidden" name="p" value="${c}">`).join('') : ''}`;
+  return moldura(env, 'Revisar pedido', `<section class="pricing-intro"><div class="wrap p2app"><span class="eyebrow">P2 Trader Center / Contratação</span>
+<h1>Revise o seu <span class="gold">pedido.</span></h1>${erro ? `<div class="msg e">Não foi possível continuar: ${esc(erro)}</div>` : ''}
+${calc.fullMaisBarato ? `<div class="msg">O plano Full, com as 10 ferramentas, sai por ${brl(p.full[calc.meses === 12 ? 'a' : 'm'])} por ${per}, igual ou menos que esta seleção. <a class="gold" href="${linkRevisar('FULL', periodo)}">Trocar para o Full</a></div>` : ''}
+<form method="post" action="/v1/checkout">${ocultos}
+<div class="bx"><h2>Resumo</h2><table><tr><td><b>${esc(calc.nome)}</b>${calc.produtos.length > 1 ? `<div class="dim small">${esc(calc.produtos.map(nomeProd).join(', '))}</div>` : ''}</td><td class="preco"><b style="font-size:22px">${brl(calc.valor)}</b> <span class="dim">/${per}</span></td></tr></table>
+<p class="dim small" style="margin-top:10px"><a class="gold" href="/precos">Alterar o plano</a></p></div>
+<div class="bx"><h2>Forma de pagamento</h2>${calc.fundador ? `<input type="hidden" name="renova" value="auto"><p>${esc(cA.find((x) => x.startsWith('Pagamento')))}</p>`
+    : opc('unico', cU.find((x) => x.startsWith('Pagamento'))) + opc('auto', cA.find((x) => x.startsWith('Pagamento')))}</div>
+<div class="bx"><h2>Seus dados</h2>${camposCliente(v)}</div>
+<div class="bx"><h2>Condições da contratação</h2><ul style="margin:0;padding-left:18px">${comuns.map((x) => `<li style="margin:7px 0">${esc(x)}</li>`).join('')}</ul>
+${caixaAceite(' e as condições acima')}<button class="full">Ir para o pagamento seguro (Mercado Pago)</button>
+<p class="dim small" style="margin-top:12px">O valor é conferido de novo no servidor. Você recebe uma cópia destas condições por e-mail.</p></div></form></div></section>`,
+  'Revisão do pedido P2 Trader Center.');
 }
 
 // dados legais (preenchidos pelo Pedro no painel, aba Lancamento)

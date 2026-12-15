@@ -7,7 +7,7 @@ import { webhook, criarCheckout, criarTeste } from './mp.js';
 import { paginaObrigado } from './loja.js';
 import { areaCliente } from './cliente.js';
 import { rotinaDiaria } from './rotina.js';
-import { lancamento, emPrevia, moldura, emBreve, paginaPrecos, servirEstatico } from './site.js';
+import { lancamento, emPrevia, moldura, emBreve, paginaPrecos, paginaRevisar, servirEstatico } from './site.js';
 
 const texto = (t, status = 200) => new Response(t, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
 
@@ -61,13 +61,13 @@ async function rotear(req, env, ctx) {
   if (p === '/v1/checkout' && req.method === 'POST') {
     const f = await req.formData();
     if (!vende) return paginaPrecos(env, { erro: 'a contratação pelo site ainda não foi aberta.', vende: false });
-    try { return Response.redirect(await criarCheckout(env, f), 303); }
-    catch (e) { return paginaPrecos(env, { erro: e.message, form: f, vende }); }
+    try { return Response.redirect(await criarCheckout(env, f, req), 303); }
+    catch (e) { return paginaRevisar(env, f, e.message); }
   }
   if (p === '/v1/teste' && req.method === 'POST') {
     const f = await req.formData();
     if (!vende) return paginaPrecos(env, { erro: 'o teste grátis ainda não foi aberto.', vende: false });
-    try { const r = await criarTeste(env, f); return paginaObrigado(`Teste grátis liberado por ${r.dias} dias, só em conta demo. Enviamos o passo a passo para o seu e-mail.`); }
+    try { const r = await criarTeste(env, f, req); return paginaObrigado(`Teste grátis liberado por ${r.dias} dias, só em conta demo. Enviamos o passo a passo para o seu e-mail.`); }
     catch (e) { return paginaPrecos(env, { erro: e.message, form: f, vende }); }
   }
 
@@ -88,6 +88,12 @@ async function rotear(req, env, ctx) {
 
   if (!aberto) return emBreve(env);
   if (p === '/precos' || p === '/comprar') return paginaPrecos(env, { vende });
+  if (p === '/precos/revisar') {
+    if (!vende) return new Response(null, { status: 303, headers: { Location: '/precos' } });
+    const f = new FormData();
+    for (const [k, v] of url.searchParams) f.append(k, v);
+    return paginaRevisar(env, f);
+  }
   const r = await servirEstatico(env, req, l.site);
   if (r.status === 404) return moldura(env, 'Página não encontrada', '<section class="section"><div class="wrap p2app"><h1>Página não encontrada<span class="gold">.</span></h1><p><a class="gold" href="/">Voltar ao início</a></p></div></section>', '', 404);
   return r;

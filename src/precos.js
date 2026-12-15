@@ -1,56 +1,113 @@
-// Tabela de precos (editada pelo Pedro no painel) e calculo do valor de um pedido.
+// Tabela de preços (editada pelo Pedro no painel) e cálculo do valor de um pedido.
+// Valores guardados em reais com 2 casas; o cálculo é feito em centavos inteiros.
 import { cfgGet, cfgSet } from './db.js';
 import { CODIGOS } from './passe.js';
+import { nomesProdutos } from './email.js';
+
+// Proposta comercial do Atlas (Especificação v1.0, 15/12/2026). Só vale depois que o Pedro carregar e salvar no painel.
+export const TABELA_ATLAS = {
+  produtos: {
+    BOLETA: { m: 39.9, a: 399 }, SUPERDOM: { m: 29.9, a: 299 }, FLUXO: { m: 29.9, a: 299 }, ABSORCAO: { m: 29.9, a: 299 },
+    GUARDIAO: { m: 24.9, a: 249 }, LIQUIDEZ: { m: 24.9, a: 249 }, REGIOES: { m: 19.9, a: 199 }, ANALISTA: { m: 19.9, a: 199 },
+    RAIOX: { m: 14.9, a: 149 }, TERMOMETRO: { m: 14.9, a: 149 },
+  },
+  pacotes: [
+    { id: 'EXECUTION', nome: 'P2 Execution', desc: 'Execução e gestão de ordens', produtos: ['BOLETA', 'SUPERDOM'], m: 59.9, a: 599 },
+    { id: 'ORDERFLOW', nome: 'P2 Order Flow', desc: 'Leitura de fluxo e microestrutura', produtos: ['FLUXO', 'LIQUIDEZ', 'ABSORCAO'], m: 59.9, a: 599 },
+    { id: 'ANALYSIS', nome: 'P2 Market Analysis', desc: 'Planejamento e contexto', produtos: ['REGIOES', 'RAIOX', 'TERMOMETRO'], m: 39.9, a: 399 },
+    { id: 'RISK', nome: 'P2 Risk & Performance', desc: 'Controle de risco e avaliação de desempenho', produtos: ['GUARDIAO', 'ANALISTA'], m: 34.9, a: 349 },
+  ],
+  full: { m: 99.9, a: 999 },
+  fundador: { ativo: false, vagas: 30, preco: 69.9, meses: 12 },
+  teste_dias: 15,
+  folga_dias: 3,
+};
 
 export const PADRAO = {
-  produtos: Object.fromEntries(CODIGOS.map((c) => [c, 0])),   // preco mensal de cada produto (0 = nao vende avulso)
-  suite: 0,            // preco mensal da suite completa (0 = nao vende)
-  combos: [],          // [{nome, produtos:[..], preco}]
-  desc3: 10,           // % de desconto no "monte seu plano" com 3 ou mais produtos
-  desc5: 20,           // % com 5 ou mais
-  tri: 5,              // % de desconto no pagamento trimestral (avulso)
-  anual: 15,           // % no anual (avulso)
-  teste_dias: 7,
+  produtos: Object.fromEntries(CODIGOS.map((c) => [c, { m: 0, a: 0 }])),   // 0 = não vende
+  pacotes: [],
+  full: { m: 0, a: 0 },
+  fundador: { ativo: false, vagas: 30, preco: 0, meses: 12 },
+  teste_dias: 15,
   folga_dias: 3,
 };
 
 export async function lerPrecos(db) {
   const s = await cfgGet(db, 'precos');
   const p = s ? JSON.parse(s) : {};
-  return { ...PADRAO, ...p, produtos: { ...PADRAO.produtos, ...(p.produtos || {}) } };
-}
-export async function salvarPrecos(db, p) { await cfgSet(db, 'precos', JSON.stringify(p)); }
-
-const r2 = (x) => Math.round(x * 100) / 100;
-
-// produtos: lista de codigos, 'TUDO' ou 'COMBO:n'. meses: 1, 3 ou 12. modo: 'assinatura' (cartao, mensal) ou 'avulso'
-export function calcular(precos, sel, meses, modo) {
-  if (modo === 'assinatura') meses = 1;
-  if (![1, 3, 12].includes(meses)) throw new Error('periodo invalido');
-  let mensal, produtos, nome;
-  if (sel.some((x) => String(x).startsWith('COMBO:')) && sel.length > 1) throw new Error('o combo ja tem os produtos dele; marque so o combo');
-  if (sel.includes('TUDO')) {
-    if (!(precos.suite > 0)) throw new Error('suite indisponivel');
-    mensal = precos.suite; produtos = ['TUDO']; nome = 'Suite completa P2 TRADER';
-  } else if (sel.length === 1 && sel[0].startsWith('COMBO:')) {
-    const c = precos.combos[Number(sel[0].slice(6))];
-    if (!c || !(c.preco > 0)) throw new Error('combo indisponivel');
-    mensal = c.preco; produtos = c.produtos; nome = 'Combo ' + c.nome;
-  } else {
-    produtos = [...new Set(sel)].filter((x) => CODIGOS.includes(x));
-    if (!produtos.length) throw new Error('escolha pelo menos um produto');
-    let soma = 0;
-    for (const x of produtos) {
-      const v = precos.produtos[x];
-      if (!(v > 0)) throw new Error('produto indisponivel: ' + x);
-      soma += v;
-    }
-    const d = produtos.length >= 5 ? precos.desc5 : produtos.length >= 3 ? precos.desc3 : 0;
-    mensal = soma * (1 - d / 100);
-    nome = produtos.length === 1 ? 'P2 TRADER ' + produtos[0] : `P2 TRADER - ${produtos.length} produtos`;
+  const out = { ...PADRAO, ...p, fundador: { ...PADRAO.fundador, ...(p.fundador || {}) } };
+  // tabela antiga (só mensal, "suite" e "combos"): converte sem perder o que foi digitado
+  out.produtos = {};
+  for (const c of CODIGOS) {
+    const v = (p.produtos || {})[c];
+    out.produtos[c] = typeof v === 'number' ? { m: v, a: 0 } : { m: Number(v?.m) || 0, a: Number(v?.a) || 0 };
   }
-  const dp = meses === 12 ? precos.anual : meses === 3 ? precos.tri : 0;
-  const valor = r2(mensal * meses * (1 - dp / 100));
-  const suiteMaisBarata = !sel.includes('TUDO') && precos.suite > 0 && precos.suite < mensal;
-  return { produtos, meses, valor, mensal: r2(mensal), nome: nome + (meses > 1 ? ` (${meses} meses)` : ''), suiteMaisBarata };
+  if (!p.full) out.full = { m: Number(p.suite) || 0, a: 0 };
+  if (!p.pacotes) out.pacotes = (p.combos || []).map((c, i) => ({ id: 'C' + i, nome: c.nome, desc: '', produtos: c.produtos, m: c.preco, a: 0 }));
+  return out;
+}
+export async function salvarPrecos(db, p) {
+  const { produtos, pacotes, full, fundador, teste_dias, folga_dias } = p;
+  await cfgSet(db, 'precos', JSON.stringify({ produtos, pacotes, full, fundador, teste_dias, folga_dias }));
+}
+
+export { NOME_FULL } from './email.js';
+import { NOME_FULL } from './email.js';
+const cent = (v) => Math.round(Number(v || 0) * 100);
+
+// escolha: 'FULL' | 'FUNDADOR' | 'PAC:<id>' | 'AVULSOS'; sel: códigos (só para AVULSOS); periodo: 'mensal' | 'anual'
+// devolve {plano, produtos[], meses, valor (reais), nome, fundador, fullMaisBarato}
+export function calcular(precos, escolha, sel, periodo) {
+  const anual = periodo === 'anual';
+  if (!['mensal', 'anual'].includes(periodo)) throw new Error('período inválido');
+  const k = anual ? 'a' : 'm';
+  let c, produtos, nome, fundador = false;
+  if (escolha === 'FULL') {
+    c = cent(precos.full[k]); produtos = [...CODIGOS]; nome = NOME_FULL;
+    if (!(c > 0)) throw new Error('o plano Full não está disponível neste período');
+  } else if (escolha === 'FUNDADOR') {
+    const f = precos.fundador;
+    if (!f.ativo || !(f.preco > 0)) throw new Error('a oferta Clientes Fundadores não está disponível');
+    if (anual) throw new Error('a oferta Clientes Fundadores é só mensal');
+    c = cent(f.preco); produtos = [...CODIGOS]; nome = NOME_FULL + ' - Cliente Fundador'; fundador = true;
+  } else if (String(escolha).startsWith('PAC:')) {
+    const pc = precos.pacotes.find((x) => x.id === escolha.slice(4));
+    if (!pc) throw new Error('pacote não encontrado');
+    c = cent(pc[k]); produtos = pc.produtos.filter((x) => CODIGOS.includes(x)); nome = pc.nome;
+    if (!(c > 0) || !produtos.length) throw new Error('esse pacote não está disponível neste período');
+  } else if (escolha === 'AVULSOS') {
+    produtos = [...new Set(sel)].filter((x) => CODIGOS.includes(x));
+    if (!produtos.length) throw new Error('marque pelo menos uma ferramenta');
+    c = 0;
+    for (const x of produtos) {
+      const v = cent(precos.produtos[x][k]);
+      if (!(v > 0)) throw new Error('ferramenta indisponível neste período: ' + x);
+      c += v;
+    }
+    nome = produtos.length === 1 ? nomesProdutos(produtos[0]) : `${produtos.length} ferramentas P2`;
+  } else throw new Error('escolha um plano');
+  const fullC = cent(precos.full[k]);
+  return {
+    plano: escolha, produtos, meses: anual ? 12 : 1, valor: c / 100, nome, fundador,
+    fullMaisBarato: escolha === 'AVULSOS' && fullC > 0 && fullC <= c,
+  };
+}
+
+const brl = (v) => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
+
+// condições mostradas antes do aceite, copiadas no registro do aceite e no e-mail do pedido
+export function condicoes(precos, calc, renova) {
+  const per = calc.meses === 12 ? 'ano' : 'mês';
+  const l = [];
+  l.push(`Plano: ${calc.nome}${calc.plano === 'FULL' || calc.fundador ? ' (as 10 ferramentas, com o Saldo de Agressão no P2 Fluxo)' : calc.produtos.length > 1 ? ' (' + nomesProdutos(calc.produtos.join(',')) + ')' : ''}.`);
+  l.push(`Valor: ${brl(calc.valor)} por ${per}.`);
+  if (renova === 'auto') l.push(`Pagamento no cartão de crédito com renovação automática a cada ${per}, no mesmo valor, até você cancelar.${calc.meses === 12 ? ' Você recebe um aviso por e-mail 30 dias antes de cada renovação anual.' : ''}`);
+  else l.push(`Pagamento único do período (Pix, boleto ou cartão), sem renovação automática. Você recebe um aviso por e-mail 5 dias antes do vencimento.`);
+  if (calc.fundador) l.push(`Condição de Cliente Fundador: este preço vale pelas ${precos.fundador.meses} primeiras mensalidades seguidas. Depois, passa a valer o preço regular do plano Full (hoje ${brl(precos.full.m)} por mês), com aviso por e-mail 30 dias antes. Se a assinatura for cancelada, a condição não vale para uma nova contratação.`);
+  l.push(`Licença: até 2 contas MetaTrader 5 ao mesmo tempo, com troca pela área do cliente (até 3 trocas a cada 30 dias). A licença é conferida pela internet e as ferramentas funcionam até 72 horas sem conexão. Depois do vencimento há ${precos.folga_dias} dias de tolerância antes do bloqueio.`);
+  l.push('Cancelamento: a qualquer momento pela área do cliente, sem multa. O acesso continua até o fim do período pago.');
+  l.push('Arrependimento: até 7 dias depois do pagamento, com reembolso integral pela área do cliente. O acesso é encerrado no reembolso.');
+  l.push('Compatibilidade: requer MetaTrader 5 com WebRequest liberado para https://api.p2trader.com.br. Algumas funções dependem de dados que a corretora envia ao MetaTrader 5 (como livro de ofertas e lado do agressor). Recomendamos o teste grátis em conta demo antes de contratar.');
+  l.push('As ferramentas são software de apoio à negociação: não são recomendação de investimento e não garantem lucro.');
+  return l;
 }
