@@ -10,7 +10,7 @@ routes = [
 [[d1_databases]]
 binding = "DB"
 database_name = "p2trader"
-database_id = "COLE_AQUI_O_ID_DO_BANCO"
+database_id = "443e1e0d-bcfe-425f-8d1c-951f4e5daee9"
 
 [observability]
 enabled = true
