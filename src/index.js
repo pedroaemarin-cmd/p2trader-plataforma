@@ -25,9 +25,10 @@ const SEGURANCA = {
 const CSP_GA = "default-src 'self'; img-src 'self' data: https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' https://*.googletagmanager.com; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com https://*.google.com; frame-src https://www.googletagmanager.com; form-action 'self' https://*.mercadopago.com.br https://*.mercadopago.com; frame-ancestors 'none'; base-uri 'self'";
 
 async function finalizar(env, req, r, p) {
-  const t = r.headers.get('X-P2-Moldura');
+  const t = r.headers.get('X-P2-Moldura'), refresh = r.headers.get('Refresh');
   if (t) r = await moldura(env, decodeURIComponent(t), await r.text());
   let out = new Response(r.body, r);
+  if (refresh) out.headers.set('Refresh', refresh);
   // api.p2trader.com.br também responde as páginas do site: fora das APIs, não indexar (conteúdo duplicado)
   if (new URL(req.url).hostname.startsWith('api.') && !p.startsWith('/v1')) out.headers.set('X-Robots-Tag', 'noindex, nofollow');
   for (const [k, v] of Object.entries(SEGURANCA)) if (!out.headers.has(k)) out.headers.set(k, v);

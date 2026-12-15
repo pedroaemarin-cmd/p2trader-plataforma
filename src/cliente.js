@@ -38,6 +38,59 @@ async function sessao(req, db) {
   return db.prepare('SELECT * FROM clientes WHERE id=?').bind(Number(m[1])).first();
 }
 
+const cookieSessao = async (db, cid) => {
+  const exp = agora() + 30 * DIA;
+  return `p2cli=${cid}.${exp}.${await assina(db, cid, exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * DIA}`;
+};
+
+// volta do Mercado Pago (success/pending url). Espera a confirmação do pagamento (webhook) e leva para a área do cliente.
+// Só entra direto se o cadastro nasceu nessa compra; quem já tinha conta recebe o link de acesso por e-mail
+// (impede que alguém compre informando o e-mail de outra pessoa e caia na área dela).
+async function retornoPagamento(req, env, url) {
+  const db = env.DB, t = agora();
+  const tok = url.searchParams.get('t') || '';
+  const r = /^[0-9a-f]{48}$/.test(tok) ? await db.prepare('SELECT * FROM retornos WHERE token=?').bind(await sha(tok)).first() : null;
+  if (!r || r.expira < t) return pagLogin('Para ver a sua compra, entre com o e-mail usado no pedido.');
+  const ped = await db.prepare('SELECT id,status,pago_em,criado FROM pedidos WHERE id=?').bind(r.pedido_id).first();
+  const cli = await db.prepare('SELECT * FROM clientes WHERE id=?').bind(r.cliente_id).first();
+  if (!ped || !cli) return pagLogin('Para ver a sua compra, entre com o e-mail usado no pedido.');
+  if (!ped.pago_em) {
+    if (['rejected', 'cancelled', 'canceled', 'erro', 'expirado'].includes(ped.status))
+      return pagLogin('O pagamento não foi aprovado. Você pode tentar de novo pela página de preços.', cli.email);
+    if (t - ped.criado > 3 * 3600)
+      return pagLogin('Ainda não recebemos a confirmação do pagamento. Quando ela chegar, você recebe um e-mail; depois é só entrar aqui.', cli.email);
+    const corpo = `<span class="eyebrow">P2 Trader Center</span><h1>Confirmando o pagamento<span class="gold">.</span></h1><div class="bx"><p>Estamos aguardando a confirmação do Mercado Pago do pedido #${ped.id}. No Pix e no cartão costuma levar poucos segundos; esta página atualiza sozinha.</p><p class="dim small">Pagou com boleto? A confirmação leva até 2 dias úteis e você recebe um e-mail quando a licença for liberada.</p><p><a class="gold" href="/conta/retorno?t=${tok}">Atualizar agora</a></p></div>`;
+    const resp = paginaSite('Confirmando o pagamento', corpo);
+    resp.headers.set('Refresh', '5');
+    resp.headers.set('Cache-Control', 'no-store');
+    return resp;
+  }
+  const msg = `Pagamento do pedido #${ped.id} confirmado. A licença já está liberada; baixe as ferramentas abaixo.`;
+  const atual = await sessao(req, db);
+  if (atual && atual.id === cli.id) return ir('/conta', msg);
+  const novo = cli.criado >= ped.criado - 120 && !(await db.prepare('SELECT 1 FROM pedidos WHERE cliente_id=? AND id<>? AND criado<? LIMIT 1').bind(cli.id, ped.id, ped.criado).first());
+  if (!novo || r.usado) {
+    if (!r.usado) {
+      await db.prepare('UPDATE retornos SET usado=1 WHERE token=?').bind(r.token).run();
+      await enviarLink(env, cli, url.host);
+    }
+    return pagLogin(`Pagamento do pedido #${ped.id} confirmado. Enviamos para o seu e-mail o link de acesso à área do cliente (confira também o spam).`, cli.email);
+  }
+  await db.prepare('UPDATE retornos SET usado=1 WHERE token=?').bind(r.token).run();
+  await db.prepare('DELETE FROM retornos WHERE expira<?').bind(t - DIA).run();
+  await evento(db, 'login_cliente', cli.id, 'retorno do pagamento');
+  return new Response(null, { status: 303, headers: { Location: '/conta?m=' + encodeURIComponent(msg), 'Set-Cookie': await cookieSessao(db, cli.id) } });
+}
+
+async function enviarLink(env, c, host) {
+  const db = env.DB, t = agora();
+  const rec = (await db.prepare('SELECT COUNT(*) n FROM logins WHERE cliente_id=? AND expira>?').bind(c.id, t).first()).n;
+  if (rec >= 5) return;
+  const tok = hex(crypto.getRandomValues(new Uint8Array(24)));
+  await db.prepare('INSERT INTO logins(token,cliente_id,expira) VALUES(?,?,?)').bind(await sha(tok), c.id, t + 20 * 60).run();
+  await enviar(env, c.email, ...MSG.login(`https://${host}/conta/entrar?t=${tok}`), c.id);
+}
+
 // ---------- dados do cliente -----------------------------------------------------
 async function situacao(db, cid) {
   const t = agora();
@@ -198,6 +251,7 @@ export async function areaCliente(req, env, url) {
     await evento(db, 'login_cliente', l.cliente_id, req.headers.get('CF-Connecting-IP') || '');
     return new Response(null, { status: 303, headers: { Location: '/conta', 'Set-Cookie': `p2cli=${l.cliente_id}.${exp}.${await assina(db, l.cliente_id, exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${30 * DIA}` } });
   }
+  if (p === '/conta/retorno') return retornoPagamento(req, env, url);
   if (p === '/conta/sair') return new Response(null, { status: 303, headers: { Location: '/conta', 'Set-Cookie': 'p2cli=; Path=/; Max-Age=0' } });
   const c = await sessao(req, db);
   // links dos e-mails trazem ?para=<e-mail do destinatário>. Se este navegador estiver logado em OUTRO cliente,

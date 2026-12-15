@@ -151,6 +151,11 @@ export async function criarCheckout(env, f, req, ga = null) {
   await registrarAceite(db, req, c.id, r.id, 'compra', cond.join('\n'));
   const ref = 'P' + r.id;
   const titulo = calc.nome + (calc.meses === 12 ? ' (anual)' : ' (mensal)');
+  // volta do Mercado Pago: link de uso único que leva o comprador para a área do cliente depois da confirmação
+  const tokRet = hex(crypto.getRandomValues(new Uint8Array(24)));
+  await db.prepare('INSERT INTO retornos(token,pedido_id,cliente_id,expira) VALUES(?,?,?,?)')
+    .bind(hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(tokRet)))), r.id, c.id, t + 3 * 86400).run();
+  const retorno = AREA + '/retorno?t=' + tokRet;
   let url, mpId;
   try {
     if (modo === 'assinatura') {
@@ -158,7 +163,7 @@ export async function criarCheckout(env, f, req, ga = null) {
         reason: titulo,
         external_reference: ref,
         payer_email: d.email,
-        back_url: BASE + '/obrigado',
+        back_url: retorno,
         auto_recurring: { frequency: calc.meses, frequency_type: 'months', transaction_amount: calc.valor, currency_id: 'BRL' },
         status: 'pending',
       });
@@ -166,14 +171,23 @@ export async function criarCheckout(env, f, req, ga = null) {
     } else {
       // Checkout Pro pela API de Orders (Pix, boleto ou cartao)
       const v = calc.valor.toFixed(2);
-      const j = await mp(env, 'POST', '/v1/orders', {
+      const pedidoMP = {
         type: 'online',
         processing_mode: 'manual',
         total_amount: v,
         external_reference: ref,
         payer: dadosPagador(d),
         items: [{ title: titulo, unit_price: v, quantity: 1 }],
-      });
+        config: { online: { success_url: retorno, pending_url: retorno, failure_url: 'https://p2trader.com.br/precos', auto_return: 'approved' } },
+      };
+      let j;
+      try { j = await mp(env, 'POST', '/v1/orders', pedidoMP); }
+      catch (e) {
+        // se o Mercado Pago recusar as URLs de retorno, a venda não pode parar: cria sem elas (volta pela página de obrigado)
+        await evento(db, 'mp_sem_retorno', c.id, String(e.message).slice(0, 300));
+        delete pedidoMP.config;
+        j = await mp(env, 'POST', '/v1/orders', pedidoMP);
+      }
       url = j.checkout_url; mpId = j.id;
     }
   } catch (e) {

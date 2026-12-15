@@ -68,6 +68,12 @@ const SCHEMA = [
      cliente_id INTEGER NOT NULL,
      expira INTEGER NOT NULL,
      usado INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS retornos (
+     token TEXT PRIMARY KEY,
+     pedido_id INTEGER NOT NULL,
+     cliente_id INTEGER NOT NULL,
+     expira INTEGER NOT NULL,
+     usado INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS arquivos (
      caminho TEXT PRIMARY KEY,
      produto TEXT NOT NULL,
