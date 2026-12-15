@@ -40,6 +40,14 @@ export function validarDados(f) {
   return { email, nome, cpf, login, srv };
 }
 
+// nome, sobrenome e CPF/CNPJ: o Pix exige a identificacao do pagador
+function dadosPagador(d) {
+  const partes = d.nome.split(/\s+/);
+  const p = { email: d.email, first_name: partes[0], last_name: partes.slice(1).join(' ') || partes[0] };
+  if (d.cpf) p.identification = { type: d.cpf.length === 14 ? 'CNPJ' : 'CPF', number: d.cpf };
+  return p;
+}
+
 async function clienteDe(db, d) {
   await db.prepare(`INSERT INTO clientes(email,nome,cpf,criado) VALUES(?,?,?,?)
     ON CONFLICT(email) DO UPDATE SET nome=excluded.nome, cpf=CASE WHEN excluded.cpf<>'' THEN excluded.cpf ELSE clientes.cpf END`)
@@ -85,6 +93,7 @@ export async function criarCheckout(env, f) {
   const modo = f.get('modo') === 'assinatura' ? 'assinatura' : 'avulso';
   const meses = Number(f.get('meses')) || 1;
   const sel = f.getAll('p');
+  if (!d.cpf) throw new Error('informe o CPF (o Mercado Pago exige para Pix e boleto)');
   const precos = await lerPrecos(db);
   const calc = calcular(precos, sel, meses, modo);
   const c = await clienteDe(db, d);
@@ -113,7 +122,7 @@ export async function criarCheckout(env, f) {
       processing_mode: 'manual',
       total_amount: v,
       external_reference: ref,
-      payer: { email: d.email },
+      payer: dadosPagador(d),
       items: [{ title: calc.nome, unit_price: v, quantity: 1 }],
     });
     url = j.checkout_url; mpId = j.id;

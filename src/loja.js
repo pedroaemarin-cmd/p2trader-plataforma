@@ -19,6 +19,7 @@ function html(titulo, corpo) {
 }
 
 const campos = `<div class="g"><label>Nome completo<input type="text" name="nome" required></label><label>E-mail<input type="email" name="email" required></label></div>
+<label>CPF (ou CNPJ)<input type="text" name="cpf" inputmode="numeric" placeholder="somente numeros"></label>
 <div class="g"><label>Numero da conta MT5<input type="text" name="login" inputmode="numeric" required></label>
 <label>Servidor da corretora<input type="text" name="srv" list="srvs" required placeholder="ClearInvestimentos-PRD"></label></div>
 <datalist id="srvs"><option value="ClearInvestimentos-PRD"><option value="ClearInvestimentos-DEMO"></datalist>
