@@ -45,6 +45,16 @@
       return x.origin + x.pathname + (s ? '?' + s : '');
     } catch (e) { return location.origin + location.pathname; }
   }
+  function limparBarra() {
+    try {
+      var x = new URL(location.href), q = new URLSearchParams(), mudou = false;
+      x.searchParams.forEach(function (v, k) {
+        var manter = /^utm_(source|medium|campaign|term|content|id)$/.test(k) ? valorSeguro(v) : /^(plano|periodo|p)$/.test(k) && /^[A-Za-z0-9:_+\-]{1,40}$/.test(v) ? v : '';
+        if (manter) q.append(k, manter); else mudou = true;
+      });
+      if (mudou && history.replaceState) { var s = q.toString(); history.replaceState(history.state, '', x.pathname + (s ? '?' + s : '') + x.hash); }
+    } catch (e) {}
+  }
   // referência: do próprio site, caminho limpo; de outro site, só o domínio (o caminho de terceiros pode ter dados pessoais)
   function limparReferrer() {
     if (!document.referrer) return '';
@@ -78,6 +88,9 @@
     // Verificado em produção: nesta propriedade os parâmetros do gtag('config') são ignorados (debug_mode, page_location,
     // send_page_view). Por isso a URL limpa e as travas de anúncios vão por gtag('set'), que vale para TODOS os envios,
     // inclusive o page_view automático; e o debug_mode vai em cada evento (é o que o DebugView reconhece).
+    // A tag do Google também dispara um page_view automático lendo o endereço da barra (ignora config e set).
+    // Por isso o endereço é limpo ANTES de carregar o gtag: ficam só utm_* seguros e os parâmetros que a página usa.
+    limparBarra();
     var pagina = { page_location: limparURL(location.href), page_referrer: limparReferrer(), page_title: tituloSeguro() };
     gtag('set', { page_location: pagina.page_location, page_referrer: pagina.page_referrer, page_title: pagina.page_title, allow_google_signals: false, allow_ad_personalization_signals: false });
     var cfg = { send_page_view: !DEBUG, allow_google_signals: false, allow_ad_personalization_signals: false };

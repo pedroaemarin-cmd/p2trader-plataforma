@@ -63,6 +63,7 @@ async def navegador():
             pv=[e for e in dl if e[0]=='event' and e[1]=='page_view']
             ok('page_view enviado como evento com debug_mode e URL limpa (send_page_view desligado na config)', pv and pv[0][2].get('debug_mode') is True and pv[0][2]['page_location'].endswith('/precos?utm_source=instagram&utm_campaign=lancamento') and cfgc[0][2]['send_page_view'] is False, pv and pv[0][2])
             ok('todo evento leva debug_mode no modo teste', all(e[2].get('debug_mode') is True for e in dl if e[0]=='event'))
+            ok('barra de endereco limpa antes do gtag (sem email/cpf)', pg.url=='http://localhost:8787/precos?utm_source=instagram&utm_campaign=lancamento', pg.url)
             vil=[e for e in dl if e[0]=='event' and e[1]=='view_item_list']
             ok('view_item_list com planos e precos', vil and any(i['item_id']=='FULL' and i['price']==99.9 for i in vil[0][2]['items']), len(vil[0][2]['items']) if vil else '')
             await pg.click('a[href="/precos/revisar?plano=PAC%3AORDERFLOW&periodo=anual"]'); await pg.wait_for_timeout(800)
