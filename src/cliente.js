@@ -4,6 +4,7 @@ import { hex } from './chave.js';
 import { enviar, MSG, nomesProdutos } from './email.js';
 import { mp, ligarConta, reembolsar } from './mp.js';
 import { zip } from './zip.js';
+import { AJUDA_CONTA } from './site.js';
 import { CODIGOS } from './passe.js';
 
 const MAX_CONTAS = 2, MAX_TROCAS_30D = 3, DIA = 86400;
@@ -86,10 +87,10 @@ async function painel(db, c, msg) {
 <div class="bx"><h2>Minhas licenças</h2><table><tr><th>Produtos</th><th>Vale até</th><th>Situação</th></tr>${ll || '<tr><td colspan=3 class="dim">nenhuma licença</td></tr>'}</table>
 <p style="margin-top:14px"><a class="bt sec" href="/precos">${ativas.length ? 'Renovar ou adicionar produtos' : 'Assinar'}</a></p></div>
 <div class="bx"><h2>Downloads</h2>${baixar}</div>
-<div class="bx"><h2>Contas MT5 liberadas</h2><p class="dim">Até ${MAX_CONTAS} contas ao mesmo tempo (por exemplo, uma real e uma demo). O número e o servidor aparecem no MT5 em Arquivo &gt; Abrir uma conta.</p>
+<div class="bx"><h2>Contas MT5 liberadas</h2><p class="dim">Até ${MAX_CONTAS} contas ao mesmo tempo (por exemplo, uma real e uma demo).</p>
 <table>${lc || '<tr><td class="dim">nenhuma conta cadastrada</td></tr>'}</table>
 ${contas.length < MAX_CONTAS ? `<form method="post" action="/conta/acao" class="row" style="margin-top:14px"><input type="hidden" name="acao" value="conta_add">
-<label>Número da conta<input name="login" inputmode="numeric" required size="14"></label><label>Servidor da corretora<input name="srv" required size="26" placeholder="ClearInvestimentos-PRD"></label><button>Adicionar conta</button></form>` : ''}</div>
+<label>Número da conta<input name="login" inputmode="numeric" required size="14"></label><label>Servidor da corretora<input name="srv" required size="26" autocomplete="off"></label><button>Adicionar conta</button></form>${AJUDA_CONTA}` : ''}</div>
 <div class="bx"><h2>Pagamentos</h2><table><tr><th>Data</th><th>Produtos</th><th>Forma</th><th>Valor</th><th>Situação</th><th></th></tr>${lp || '<tr><td colspan=6 class="dim">nenhum pagamento</td></tr>'}</table>
 <p class="dim" style="margin-top:10px">Arrependimento: até 7 dias depois de cada contratação, com reembolso integral, direto por aqui. Cobranças de renovação automática: fale com o atendimento.</p></div>`, msg);
 }
@@ -102,7 +103,7 @@ async function acao(env, c, f) {
     if (!/^\d{3,20}$/.test(login) || !/^[\w.\- ]{3,64}$/.test(srv)) return ir('/conta', 'Não foi possível: confira o número da conta e o servidor.');
     const n = (await db.prepare('SELECT COUNT(*) n FROM contas WHERE cliente_id=? AND ativa=1').bind(c.id).first()).n;
     if (n >= MAX_CONTAS) return ir('/conta', `Não foi possível: o limite é de ${MAX_CONTAS} contas. Remova uma antes.`);
-    const ja = await db.prepare('SELECT * FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
+    const ja = await db.prepare('SELECT * FROM contas WHERE login=? AND lower(trim(srv))=lower(trim(?))').bind(login, srv).first();
     if (ja && ja.cliente_id === c.id) {
       await db.prepare('UPDATE contas SET ativa=1 WHERE id=?').bind(ja.id).run();
       return ir('/conta', 'Conta reativada.');

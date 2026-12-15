@@ -30,7 +30,7 @@ export async function montarPasse(env, form) {
   if (!/^\d{1,20}$/.test(login) || !srv) return null;
 
   let prods = new Set(), exp = 0, rev = 0, msg = '';
-  const conta = await db.prepare('SELECT * FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
+  const conta = await db.prepare('SELECT * FROM contas WHERE login=? AND lower(trim(srv))=lower(trim(?))').bind(login, srv).first();
 
   if (!conta || !conta.ativa) {
     rev = 1; msg = 'CONTA SEM LICENCA';

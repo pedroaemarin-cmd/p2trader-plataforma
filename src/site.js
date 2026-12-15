@@ -59,7 +59,11 @@ export const CSS_APP = `
 .p2app .ok{color:var(--green)}.p2app .bad{color:#ef6b6b}.p2app .dim{color:var(--muted)}.p2app .small{font-size:13px}
 .p2app .msg{padding:13px 16px;border-radius:10px;background:#16231d;border:1px solid #2f6b52;margin:16px 0}.p2app .msg.e{background:#2a1a1a;border-color:#7a3434}
 .p2app .preco{white-space:nowrap;text-align:right}.p2app .tot{font-size:13px;color:var(--muted);margin-top:8px}
-.p2app ol li{margin:6px 0}.p2app td label input{flex:none}
+.p2app ol li{margin:6px 0}
+.ajuda{margin:6px 0 4px}.ajuda summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:8px;color:var(--gold);font-size:13px;font-weight:600}
+.ajuda summary::-webkit-details-marker{display:none}.ajuda summary i{font-style:normal;width:20px;height:20px;border-radius:50%;background:var(--gold);color:#14120b;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:800}
+.ajuda>div{margin-top:10px;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:#0f1117;font-size:14px;color:var(--muted)}.ajuda>div b{color:var(--ink)}
+.ajuda img{display:block;max-width:100%;width:520px;border-radius:8px;border:1px solid #333744;margin:10px 0}.ajuda ul{margin:6px 0;padding-left:18px}.p2app td label input{flex:none}
 @media(max-width:620px){.p2app .cat{display:none}.p2app .bx{padding:16px 14px}.p2app td,.p2app th{padding:10px 5px}}`;
 
 // devolve a página completa: titulo, conteúdo do <main>, sem indexação
@@ -98,9 +102,15 @@ const camposCliente = (v = {}) => `<div class="row"><label>Nome completo<input n
 <label>E-mail<input type="email" name="email" required autocomplete="email" value="${esc(v.email)}"></label></div>
 <div class="row"><label>CPF ou CNPJ<input name="cpf" inputmode="numeric" placeholder="somente números" value="${esc(v.cpf)}"></label>
 <label>Número da conta MT5<input name="login" inputmode="numeric" required value="${esc(v.login)}"></label>
-<label>Servidor da corretora<input name="srv" list="srvs" required placeholder="ClearInvestimentos-PRD" value="${esc(v.srv)}"></label></div>
-<datalist id="srvs"><option value="ClearInvestimentos-PRD"><option value="ClearInvestimentos-DEMO"></datalist>
-<p class="dim small">O número da conta e o servidor aparecem no MetaTrader 5 em Arquivo &gt; Abrir uma conta. A licença fica ligada a essa conta; dá para trocar depois na área do cliente.</p>`;
+<label>Servidor da corretora<input name="srv" required autocomplete="off" value="${esc(v.srv)}"></label></div>
+${AJUDA_CONTA}<p class="dim small">A licença fica ligada a essa conta; dá para trocar depois na área do cliente.</p>`;
+
+// "?" com a explicação de onde achar o número da conta e o servidor (sem JavaScript: <details>)
+export const AJUDA_CONTA = `<details class="ajuda"><summary><i>?</i>Onde encontro o número da conta e o servidor?</summary><div>
+<p>No MetaTrader 5, clique em <b>Arquivo → Login da conta de negociação</b>. Na janela que abre:</p>
+<ul><li><b>Login</b> é o número da sua conta.</li><li><b>Servidor</b> é o nome do servidor da sua corretora, por exemplo <b>NomeDaCorretora-DEMO</b> ou <b>NomeDaCorretora-PRD</b>. Copie igual ao que aparece.</li></ul>
+<img src="/assets/ajuda-login-mt5.webp" alt="Janela Login da conta de negociação do MetaTrader 5, com os campos Login e Servidor" loading="lazy">
+<p>Não informe a senha: a P2 nunca pede a senha da sua conta.</p></div></details>`;
 
 const caixaAceite = (extra = '') => `<label class="small" style="flex-direction:row;align-items:flex-start;color:var(--ink);margin-top:14px"><input type="checkbox" name="aceite" value="1" required>
 <span>Li e aceito os <a class="gold" href="/termos" target="_blank">Termos de uso</a> e a <a class="gold" href="/privacidade" target="_blank">Política de privacidade</a> (versão ${TERMOS_VERSAO})${extra}.</span></label>`;

@@ -61,7 +61,7 @@ async function clienteDe(db, d) {
 
 // cadastra a conta MT5 no cliente; devolve mensagem de erro ou ''
 export async function ligarConta(db, cid, login, srv) {
-  const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
+  const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND lower(trim(srv))=lower(trim(?))').bind(login, srv).first();
   if (ja && ja.cliente_id !== cid) return 'essa conta MT5 já está cadastrada em outro cliente';
   if (!ja) {
     await db.prepare('INSERT INTO contas(cliente_id,login,srv,criado) VALUES(?,?,?,?)').bind(cid, login, srv, agora()).run();
@@ -84,7 +84,7 @@ export async function criarTeste(env, f, req) {
   exigirAceite(f);
   const p = await lerPrecos(db);
   const c0 = await db.prepare('SELECT teste_usado FROM clientes WHERE email=?').bind(d.email).first();
-  const conta0 = await db.prepare('SELECT 1 FROM contas WHERE login=? AND srv=?').bind(d.login, d.srv).first();
+  const conta0 = await db.prepare('SELECT 1 FROM contas WHERE login=? AND lower(trim(srv))=lower(trim(?))').bind(d.login, d.srv).first();
   if ((c0 && c0.teste_usado) || conta0) throw new Error('o teste grátis já foi usado por esse e-mail ou conta');
   const c = await clienteDe(db, d);
   const erro = await ligarConta(db, c.id, d.login, d.srv);
@@ -129,7 +129,7 @@ export async function criarCheckout(env, f, req) {
   exigirAceite(f);
   const modo = renova === 'auto' ? 'assinatura' : 'avulso';
   const c = await clienteDe(db, d);
-  const conta = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(d.login, d.srv).first();
+  const conta = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND lower(trim(srv))=lower(trim(?))').bind(d.login, d.srv).first();
   if (conta && conta.cliente_id !== c.id) throw new Error('essa conta MT5 já está cadastrada em outro cliente');
   const t = agora();
   const campos = [c.id, calc.produtos.join(','), modo, calc.meses, calc.valor, d.login, d.srv, t, t, calc.plano, calc.fundador ? 1 : 0];

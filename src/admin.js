@@ -384,7 +384,7 @@ async function acao(db, f, host = '') {
 }
 
 async function novaConta(db, cid, login, srv) {
-  const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND srv=?').bind(login, srv).first();
+  const ja = await db.prepare('SELECT cliente_id FROM contas WHERE login=? AND lower(trim(srv))=lower(trim(?))').bind(login, srv).first();
   if (ja && ja.cliente_id !== cid) return 'ERRO: essa conta MT5 ja esta cadastrada em outro cliente';
   if (ja) return 'Essa conta ja estava cadastrada.';
   await db.prepare('INSERT INTO contas(cliente_id,login,srv,criado) VALUES(?,?,?,?)').bind(cid, login, srv, agora()).run();
