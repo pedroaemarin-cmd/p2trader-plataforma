@@ -259,6 +259,23 @@ export async function reembolsar(env, pedido, pagId, st) {
 }
 
 // processa um pagamento do Mercado Pago (avulso ou cobranca de assinatura)
+// Aceita apenas valores positivos representáveis em centavos, sem arredondar frações.
+function valorEmCentavos(v) {
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  const partes = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(v));
+  if (!partes) return null;
+  const n = Number(partes[1] + (partes[2] || '').padEnd(2, '0'));
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+async function valorConfere(db, pedido, recebido, id) {
+  const centavos = valorEmCentavos(recebido);
+  if (centavos !== null && centavos === valorEmCentavos(pedido.valor)) return true;
+  await evento(db, 'valor_diferente', pedido.cliente_id,
+    `pedido #${pedido.id}, transação ${id}: esperado ${pedido.valor}, pago ${recebido ?? 'ausente'}; ativação bloqueada`);
+  return false;
+}
+
 async function processarPagamento(env, pagId, pedidoHint) {
   const db = env.DB;
   const pg = await mp(env, 'GET', '/v1/payments/' + encodeURIComponent(pagId));
@@ -272,14 +289,15 @@ async function processarPagamento(env, pagId, pedidoHint) {
   }
   if (!pedido) { await evento(db, 'mp_sem_pedido', null, `pagamento ${pagId} ref=${ref}`); return; }
 
+  // Não gravar aprovação divergente. Uma confirmação corrigida ainda pode ser processada.
+  if (pg.status === 'approved' && pedido.modo === 'assinatura' &&
+      !(await valorConfere(db, pedido, pg.transaction_amount, pagId))) return;
   const antes = await db.prepare('SELECT status FROM mp_pag WHERE pag_id=?').bind(String(pagId)).first();
-  await db.prepare('INSERT INTO mp_pag(pag_id,pedido_id,status,valor,quando) VALUES(?,?,?,?,?) ON CONFLICT(pag_id) DO UPDATE SET status=excluded.status, quando=excluded.quando')
+  await db.prepare('INSERT INTO mp_pag(pag_id,pedido_id,status,valor,quando) VALUES(?,?,?,?,?) ON CONFLICT(pag_id) DO UPDATE SET status=excluded.status, valor=COALESCE(excluded.valor,mp_pag.valor), quando=excluded.quando')
     .bind(String(pagId), pedido.id, pg.status, pg.transaction_amount ?? null, agora()).run();
 
   // pedidos avulsos sao aprovados pela order (aqui so reembolso/estorno), para nao somar o periodo duas vezes
   if (pg.status === 'approved' && pedido.modo === 'assinatura' && (!antes || antes.status !== 'approved')) {
-    if (Math.abs(Number(pg.transaction_amount) - pedido.valor) > 0.01)
-      await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pg.transaction_amount}`);
     const dias = pedido.meses === 12 ? 365 : pedido.meses * 30;
     await ativar(env, pedido, dias, pagId, pg.transaction_amount);
   } else if (['refunded', 'charged_back'].includes(pg.status) && (!antes || antes.status !== pg.status)) {
@@ -306,11 +324,12 @@ async function processarOrder(env, orderId) {
     : o.status === 'processed' && o.status_detail === 'accredited' ? 'approved' : o.status;
   const chave = 'O' + o.id;
   const antes = await db.prepare('SELECT status FROM mp_pag WHERE pag_id=?').bind(chave).first();
-  const pago = Number(o.total_paid_amount || o.total_amount || 0);
-  await db.prepare('INSERT INTO mp_pag(pag_id,pedido_id,status,valor,quando) VALUES(?,?,?,?,?) ON CONFLICT(pag_id) DO UPDATE SET status=excluded.status, quando=excluded.quando')
+  // total_amount é o valor solicitado e não comprova pagamento.
+  if (st === 'approved' && !(await valorConfere(db, pedido, o.total_paid_amount, chave))) return;
+  const pago = valorEmCentavos(o.total_paid_amount) === null ? null : Number(o.total_paid_amount);
+  await db.prepare('INSERT INTO mp_pag(pag_id,pedido_id,status,valor,quando) VALUES(?,?,?,?,?) ON CONFLICT(pag_id) DO UPDATE SET status=excluded.status, valor=COALESCE(excluded.valor,mp_pag.valor), quando=excluded.quando')
     .bind(chave, pedido.id, st, pago, agora()).run();
   if (st === 'approved' && (!antes || antes.status !== 'approved')) {
-    if (Math.abs(pago - pedido.valor) > 0.01) await evento(db, 'valor_diferente', pedido.cliente_id, `pedido #${pedido.id}: esperado ${pedido.valor}, pago ${pago}`);
     const dias = pedido.meses === 12 ? 365 : pedido.meses * 30;
     await ativar(env, pedido, dias, o.id, pago);
   } else if ((st === 'refunded' || st === 'charged_back') && (!antes || antes.status !== st)) {
